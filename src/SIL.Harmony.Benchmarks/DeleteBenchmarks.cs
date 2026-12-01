@@ -10,7 +10,7 @@ namespace SIL.Harmony.Benchmarks;
 /// Deleting a word in an existing project: each delete cascades to its 2 definitions and their examples, and every
 /// deleted entity looks up what references it.
 /// </summary>
-[SuppressMessage("Usage", "VSTHRD002:Avoid problematic synchronous waits")]
+[SuppressMessage("Usage", "VSTHRD002:Avoid problematic synchronous waits", Justification = "BenchmarkDotNet setup and cleanup methods are synchronous")]
 [SimpleJob(RunStrategy.Monitoring, warmupCount: 2, iterationCount: 10)]
 public class DeleteBenchmarks
 {

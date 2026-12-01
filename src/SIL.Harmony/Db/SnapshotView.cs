@@ -31,10 +31,23 @@ internal interface ISnapshotView
 /// Narrows <see cref="DbSnapshotView.CurrentSnapshotsQuery"/> before it picks each entity's newest snapshot. That
 /// grouping is the expensive part, and SQLite won't push an outer filter into it.
 /// </summary>
-/// <param name="Sql">a condition on the snapshot row "s", with <see cref="ValuePlaceholder"/> for <see cref="Value"/></param>
-internal sealed record CandidateFilter(string Sql, object Value)
+internal sealed class CandidateFilter
 {
     public const string ValuePlaceholder = "{3}";
+
+    /// <summary>a condition on the snapshot row "s", with <see cref="ValuePlaceholder"/> for <see cref="Value"/></summary>
+    public string Sql { get; }
+    public object Value { get; }
+
+    /// <param name="entityIdsSql">
+    /// A subquery of entity ids. Whole entities only: a condition on single snapshot rows would make the grouping pick
+    /// the newest matching row instead of the newest snapshot.
+    /// </param>
+    private CandidateFilter(string entityIdsSql, object value)
+    {
+        Sql = $"\"s\".\"EntityId\" IN ({entityIdsSql})";
+        Value = value;
+    }
 
     /// <summary>
     /// Entities with any snapshot whose references contain the id. The JSON array holds each id as EF writes a Guid,
@@ -47,10 +60,10 @@ internal sealed record CandidateFilter(string Sql, object Value)
 
     //bound as one JSON parameter; EF 10+ would otherwise emit one parameter per id and overflow SQLite's limit
     public static CandidateFilter EntityIds(IReadOnlyCollection<Guid> entityIds) =>
-        new($"\"s\".\"EntityId\" IN (SELECT \"value\" FROM json_each({ValuePlaceholder}))", entityIds.ToArray());
+        new($"SELECT \"value\" FROM json_each({ValuePlaceholder})", entityIds.ToArray());
 
     private static CandidateFilter AnySnapshot(string snapshotCondition, object value) =>
-        new($"\"s\".\"EntityId\" IN (SELECT \"EntityId\" FROM \"Snapshots\" WHERE {snapshotCondition})", value);
+        new($"SELECT \"EntityId\" FROM \"Snapshots\" WHERE {snapshotCondition}", value);
 }
 
 /// <summary>the view before the first commit</summary>

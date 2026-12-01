@@ -24,8 +24,6 @@ public class HarmonyConfig
     internal static readonly ProjectedEntitiesChangedDelegate DefaultOnProjectedEntitiesChanged =
         static _ => ValueTask.CompletedTask;
 
-    public int PrefetchSnapshotsBreakpoint { get; set; } = 5; //below this one query per entity costs about the same, from ~10 the bulk query wins
-
     public ProjectedEntitiesChangedDelegate OnProjectedEntitiesChanged { get; set; } =
         DefaultOnProjectedEntitiesChanged;
 

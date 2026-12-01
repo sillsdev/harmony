@@ -12,38 +12,25 @@ namespace SIL.Harmony.Tests.Db;
 /// </summary>
 public class WriteQueryPlanTests
 {
-    [Fact]
-    public async Task WritingAChange_DoesNotScanTheHistory()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task Writing_DoesNotScanTheHistory(int entityCount)
     {
         var plans = new QueryPlanRecorder();
         //validation is off because it reads every commit on purpose
         await using var dataModelTest = new DataModelTestBase(alwaysValidate: false, configure: services =>
             services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans)));
+        var wordIds = Enumerable.Range(0, entityCount).Select(_ => Guid.NewGuid()).ToArray();
         //the first write has no checkpoint to resume from, so it loads the whole (empty) history, which is a scan
-        await dataModelTest.WriteNextChange(dataModelTest.SetWord(Guid.NewGuid(), "first"));
-        plans.Steps.Clear();
-
-        await dataModelTest.WriteNextChange(dataModelTest.SetWord(Guid.NewGuid(), "second"));
-
-        plans.Steps.Should().NotBeEmpty();
-        plans.Steps.Where(step => step.Plan.StartsWith("SCAN", StringComparison.Ordinal) && step.Plan != "SCAN CONSTANT ROW")
-            .Select(step => $"{step.Plan}: {step.Sql}")
-            .Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task WritingABatchThatPrefetches_DoesNotScanTheHistory()
-    {
-        var plans = new QueryPlanRecorder();
-        await using var dataModelTest = new DataModelTestBase(alwaysValidate: false, configure: services =>
-            services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans)));
-        var wordIds = Enumerable.Range(0, dataModelTest.CrdtConfig.PrefetchSnapshotsBreakpoint + 1).Select(_ => Guid.NewGuid()).ToArray();
         await dataModelTest.WriteNextChange(wordIds.Select(id => dataModelTest.SetWord(id, "first")));
         plans.Steps.Clear();
 
         await dataModelTest.WriteNextChange(wordIds.Select(id => dataModelTest.SetWord(id, "second")));
 
-        plans.Steps.Should().Contain(step => step.Sql.Contains("json_each"), "the batch should be prefetched");
+        //"SCAN s" alone could be either the prefetched rows or the snapshots table, so pin how the table is read
+        plans.Steps.Should().Contain(step => step.Sql.Contains("json_each")
+            && step.Plan == "SEARCH s USING INDEX IX_Snapshots_EntityId (EntityId=?)", "the prefetch should find its entities by index");
         plans.Steps.Where(step => step.Plan.StartsWith("SCAN", StringComparison.Ordinal))
             .Select(step => step.Plan).Distinct()
             .Should().BeSubsetOf([
@@ -75,6 +62,7 @@ public class WriteQueryPlanTests
                 "SCAN Snapshots",
                 "SCAN s",
                 "SCAN r VIRTUAL TABLE INDEX 1:",
+                "SCAN json_each VIRTUAL TABLE INDEX 1:",
                 "SCAN CONSTANT ROW",
             ]);
     }

@@ -33,9 +33,9 @@ internal interface ISnapshotView
 /// </summary>
 internal sealed class CandidateFilter
 {
-    public const string ValuePlaceholder = "{3}";
+    private const string ValuePlaceholder = DbSnapshotView.CandidateValuePlaceholder;
 
-    /// <summary>a condition on the snapshot row "s", with <see cref="ValuePlaceholder"/> for <see cref="Value"/></summary>
+    /// <summary>keeps whole entities by "s"."EntityId", with <see cref="DbSnapshotView.CandidateValuePlaceholder"/> for <see cref="Value"/></summary>
     public string Sql { get; }
     public object Value { get; }
 
@@ -95,6 +95,9 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
     private readonly Dictionary<Guid, ObjectSnapshot?> _cache = [];
     /// <summary>set once <see cref="PreloadAllAsync"/> has run: from then on anything missing from <see cref="_cache"/> does not exist</summary>
     private bool _complete;
+
+    /// <summary>the format item <see cref="CurrentSnapshotsQuery"/> binds <see cref="CandidateFilter.Value"/> to</summary>
+    internal const string CandidateValuePlaceholder = "{3}";
 
     public async ValueTask<ObjectSnapshot?> GetAsync(Guid entityId)
     {

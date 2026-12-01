@@ -148,16 +148,16 @@ public class DataModelPerformanceTests(ITestOutputHelper output)
         Skip = "Perf test, breakpoint effect only reliable in release builds"
 #endif
         )]
-    public async Task PrefetchSnapshotsBreakpointIsAGoodChoice()
+    public async Task PrefetchSnapshotsBreakpointIsNotTooHigh()
     {
-        const int aboveBreakpointCount = 50;
+        const int editCount = 50;
 
         // Take the best (min) of a few runs per config: a single GC/scheduling pause in the faster config could
         // otherwise flip the comparison, and the min rejects those transient stalls while keeping the assertion strict.
-        var aboveDefault = await BestBatchWrite(aboveBreakpointCount, breakpoint: null);
-        var aboveNoPrefetch = await BestBatchWrite(aboveBreakpointCount, breakpoint: int.MaxValue);
-        output.WriteLine($"Above breakpoint ({aboveBreakpointCount}): default {aboveDefault.TotalMilliseconds:N}ms vs forced no-prefetch {aboveNoPrefetch.TotalMilliseconds:N}ms");
-        aboveNoPrefetch.Should().BeGreaterThan(aboveDefault,
+        var withPrefetch = await BestBatchWrite(editCount, breakpoint: null);
+        var withoutPrefetch = await BestBatchWrite(editCount, breakpoint: int.MaxValue);
+        output.WriteLine($"{editCount} edits: default {withPrefetch.TotalMilliseconds:N}ms vs forced no-prefetch {withoutPrefetch.TotalMilliseconds:N}ms");
+        withoutPrefetch.Should().BeGreaterThan(withPrefetch,
             "above the breakpoint, one bulk query should beat many queries per entity");
     }
 

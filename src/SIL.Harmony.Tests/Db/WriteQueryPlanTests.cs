@@ -28,9 +28,12 @@ public class WriteQueryPlanTests
 
         await dataModelTest.WriteNextChange(wordIds.Select(id => dataModelTest.SetWord(id, "second")));
 
-        //"SCAN s" alone could be either the prefetched rows or the snapshots table, so pin how the table is read
-        plans.Steps.Should().Contain(step => step.Sql.Contains("json_each")
-            && step.Plan == "SEARCH s USING INDEX IX_Snapshots_EntityId (EntityId=?)", "the prefetch should find its entities by index");
+        plans.Steps.Should().Contain(step => step.Sql.Contains("json_each"), "the write should prefetch");
+        //"SCAN s" could be the prefetched rows or the snapshots table, so every command with one has to read the table by index
+        plans.Steps.GroupBy(step => step.Sql)
+            .Where(command => command.Any(step => step.Plan == "SCAN s"))
+            .Should().AllSatisfy(command => command.Select(step => step.Plan)
+                .Should().Contain("SEARCH s USING INDEX IX_Snapshots_EntityId (EntityId=?)"));
         plans.Steps.Where(step => step.Plan.StartsWith("SCAN", StringComparison.Ordinal))
             .Select(step => step.Plan).Distinct()
             .Should().BeSubsetOf([

@@ -55,6 +55,17 @@ public class HarmonyConfig
             field = value;
         }
     } = 64;
+
+    /// <summary>
+    /// Controls what replay does with an authored change that edits an entity which never existed.
+    /// Defaults to <see cref="MissingEntityHandling.Throw"/>. An app whose dynamic changes create entities should set
+    /// <see cref="MissingEntityHandling.Skip"/>: a commit that arrives late can make replay stop creating such an
+    /// entity, and an edit a user made to it afterwards is then left without a target. A commit being authored on this
+    /// client throws either way. Every client has to treat such a change the same way, so changing this after release
+    /// needs a new model version, like any other change to how history applies.
+    /// </summary>
+    public MissingEntityHandling MissingEntityHandling { get; set; } = MissingEntityHandling.Throw;
+
     /// <summary>
     /// Controls how an unknown <see cref="IChange"/> <c>$type</c> is handled during deserialization.
     /// Defaults to <see cref="UnknownChangeHandling.Throw"/>; set to <see cref="UnknownChangeHandling.Fallback"/>

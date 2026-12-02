@@ -31,6 +31,11 @@ public static class EmittingChangeContextExtensions
     /// first when that matters.
     /// </para>
     /// <para>
+    /// When it creates an entity, set <see cref="Config.HarmonyConfig.MissingEntityHandling"/> to
+    /// <see cref="Config.MissingEntityHandling.Skip"/>: a commit that arrives late can make replay stop creating the
+    /// entity, and an authored edit of it would otherwise fail the sync.
+    /// </para>
+    /// <para>
     /// A change that starts emitting, or emits something different, changes how history replays: list its type in a
     /// new model version, usually with <c>invalidateFrom: 0</c>.
     /// </para>

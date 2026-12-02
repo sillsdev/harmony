@@ -132,13 +132,30 @@ internal class SnapshotWorker : ISnapshotView
             emittedChange.GetType().Name, emittedChange.EntityId);
     }
 
+    private void LogSkippedEditOfMissingEntity(IChange change, Commit commit)
+    {
+        _logger.LogWarning(
+            "Skipped change {ChangeType} of commit {CommitId}: entity {EntityId} never existed and the change can't create it",
+            change.GetType().Name, commit.Id, change.EntityId);
+    }
+
     private async ValueTask ApplyAndStage(IChange change, ChangeContext changeContext, bool isDynamic)
     {
         var commit = changeContext.Commit;
         var prevSnapshot = await GetAsync(change.EntityId);
-        // An authored edit of an entity that never existed throws. A dynamic one is skipped, so a change that emits to
-        // every id it finds, some of them pointing at nothing, doesn't fail its commit.
-        if (isDynamic && prevSnapshot is null && !change.SupportsNewEntity()) return;
+        if (prevSnapshot is null && !change.SupportsNewEntity() && change is not OpaqueChange)
+        {
+            // A dynamic edit of an entity that never existed is skipped, so a change that emits to every id it finds,
+            // some of them pointing at nothing, doesn't fail its commit.
+            if (isDynamic) return;
+            // An authored one throws below unless the app chose to skip it in commits that are already in history.
+            if (_crdtConfig.MissingEntityHandling == MissingEntityHandling.Skip && !_replayPolicy.IsStrict(commit.Id))
+            {
+                LogSkippedEditOfMissingEntity(change, commit);
+                return;
+            }
+        }
+
         if (prevSnapshot is not null && !DeclaredTypeMatches(change, prevSnapshot))
         {
             if (_replayPolicy.IsStrict(commit.Id)) ThrowEntityTypeMismatch(change, prevSnapshot, commit);

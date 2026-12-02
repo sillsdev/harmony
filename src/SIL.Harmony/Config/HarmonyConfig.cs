@@ -40,6 +40,22 @@ public class HarmonyConfig
     /// </summary>
     public int MaxChangesBetweenSnapshotCheckpoints { get; set; } = 100;
     /// <summary>
+    /// How long a chain of dynamic changes may get: a change emitted by an authored change is 1 deep, a change that one
+    /// emits is 2 deep, and so on. It stops a change that keeps emitting from hanging replay. A commit authored on this
+    /// client whose cascade goes deeper is rejected; a commit already in history is replayed with the changes past the
+    /// cap dropped, and an error is logged. Every client has to drop the same changes, so changing this after release
+    /// needs a new model version, like any other change to how history applies.
+    /// </summary>
+    public int MaxCascadeDepth
+    {
+        get;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            field = value;
+        }
+    } = 64;
+    /// <summary>
     /// Controls how an unknown <see cref="IChange"/> <c>$type</c> is handled during deserialization.
     /// Defaults to <see cref="UnknownChangeHandling.Throw"/>; set to <see cref="UnknownChangeHandling.Fallback"/>
     /// to preserve unknown changes as <see cref="OpaqueChange"/>.
@@ -49,6 +65,10 @@ public class HarmonyConfig
     /// The ordered list of model versions, which also registers the change types, see <see cref="ModelVersionBuilder"/>.
     /// </summary>
     public ModelVersionBuilder ModelVersionBuilder { get; } = new();
+    /// <summary>
+    /// Rules that emit dynamic changes when an entity changes state, see <see cref="ReactionBuilder"/>.
+    /// </summary>
+    public ReactionBuilder Reactions { get; } = new();
     public IReadOnlyList<RegisteredChangeType> ChangeTypes => ModelVersionBuilder.ChangeTypes;
     public IReadOnlyList<ModelVersion> ModelVersions => ModelVersionBuilder.Versions;
     /// <summary>the number of the last model version, which every change this app authors is stored with</summary>
@@ -152,6 +172,20 @@ public class HarmonyConfig
                     ? c.ChangeType
                     : $"{c.ChangeType} invalidates from {c.InvalidateFrom}"))
                 .Append('\n');
+        }
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// A stable text form of <see cref="Reactions"/>, one line per reaction: entity type, order, name. Use it in a
+    /// snapshot test next to <see cref="DescribeModelVersions"/>: a change to this text needs a new model version.
+    /// </summary>
+    public string DescribeReactions()
+    {
+        var builder = new StringBuilder();
+        foreach (var reaction in Reactions.Reactions)
+        {
+            builder.Append(reaction.EntityType.Name).Append(' ').Append(reaction.Order).Append(' ').Append(reaction.Name).Append('\n');
         }
         return builder.ToString();
     }

@@ -64,6 +64,7 @@ public static class CrdtKernel
             {
                 crdtConfig.ObjectTypeListBuilder.Freeze();
                 crdtConfig.ModelVersionBuilder.Freeze();
+                crdtConfig.Reactions.Freeze();
             });
         services.AddSingleton<IValidateOptions<HarmonyConfig>, ModelVersionsValidator>();
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<HarmonyConfig>>().Value.JsonSerializerOptions);

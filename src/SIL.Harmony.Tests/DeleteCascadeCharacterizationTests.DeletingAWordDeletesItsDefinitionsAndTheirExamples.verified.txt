@@ -1,0 +1,50 @@
+﻿{
+  $type: ReplayState,
+  Snapshots: [
+    {
+      $type: LatestSnapshot,
+      EntityId: Guid_1,
+      TypeName: Word,
+      Commit: 4,
+      IsRoot: false,
+      Deleted: true,
+      Entity: {
+        $type: Word,
+        Text: hot,
+        Id: Guid_1,
+        DeletedAt: DateTimeOffset_1
+      }
+    },
+    {
+      $type: LatestSnapshot,
+      EntityId: Guid_2,
+      TypeName: Definition,
+      Commit: 4,
+      IsRoot: false,
+      Deleted: true,
+      Entity: {
+        $type: Definition,
+        Id: Guid_2,
+        Text: high temperature,
+        PartOfSpeech: adjective,
+        WordId: Guid_1,
+        DeletedAt: DateTimeOffset_1
+      }
+    },
+    {
+      $type: LatestSnapshot,
+      EntityId: Guid_3,
+      TypeName: Example,
+      Commit: 4,
+      IsRoot: false,
+      Deleted: true,
+      Entity: {
+        $type: Example,
+        Id: Guid_3,
+        DeletedAt: DateTimeOffset_1,
+        DefinitionId: Guid_2,
+        Text: the stove is hot
+      }
+    }
+  ]
+}

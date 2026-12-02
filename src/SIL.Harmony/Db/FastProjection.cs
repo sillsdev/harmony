@@ -17,6 +17,23 @@ namespace SIL.Harmony.Db;
 /// SnapshotId shadow FK, value converters) is derived from the EF model, so no per-entity code is
 /// required.
 /// </summary>
+/// <param name="Snapshot">where the row's values come from</param>
+/// <param name="IsDelete">
+/// Remove the entity's row instead of writing it. Usually the snapshot's <see cref="ObjectSnapshot.EntityIsDeleted"/>;
+/// it differs for an entity a replay no longer creates, whose row goes although its last known snapshot is a live one.
+/// </param>
+internal readonly record struct ProjectedWrite(ObjectSnapshot Snapshot, bool IsDelete);
+
+/// <summary>What a rollback to a checkpoint removed.</summary>
+/// <param name="EntityIds">every entity that lost a snapshot</param>
+/// <param name="RootSnapshots">
+/// by entity id, the first snapshot of each entity created after the checkpoint, which therefore has no snapshot left
+/// </param>
+internal sealed record RolledBackEntities(IReadOnlySet<Guid> EntityIds, IReadOnlyDictionary<Guid, ObjectSnapshot> RootSnapshots)
+{
+    public static readonly RolledBackEntities None = new(new HashSet<Guid>(), new Dictionary<Guid, ObjectSnapshot>());
+}
+
 internal class FastProjection
 {
     private readonly HarmonyConfig _crdtConfig;
@@ -26,10 +43,14 @@ internal class FastProjection
         _crdtConfig = crdtConfig.Value;
     }
 
+    /// <param name="extraWrites">
+    /// rows to write besides those of <paramref name="snapshots"/>, from snapshots that are already saved or gone
+    /// </param>
     public async Task AddSnapshotsRawAsync(
         ICrdtDbContext dbContext,
         IReadOnlyCollection<ObjectSnapshot> snapshots,
-        Func<IReadOnlyCollection<ObjectSnapshot>, ValueTask>? afterProjectedWrite = null)
+        Func<IReadOnlyCollection<ProjectedWrite>, ValueTask>? afterProjectedWrite = null,
+        IReadOnlyCollection<ProjectedWrite>? extraWrites = null)
     {
         // AddSnapshots is normally called inside a caller-managed transaction; reuse it so the raw
         // SQL runs on the same connection/transaction as the snapshot insert. When called outside a
@@ -45,11 +66,15 @@ internal class FastProjection
 
             if (_crdtConfig.EnableProjectedTables)
             {
-                var latest = LatestPerEntity(snapshots);
-                await ProjectAsync(dbContext, latest);
-                if (latest.Count > 0 && afterProjectedWrite is not null)
+                List<ProjectedWrite> writes =
+                [
+                    .. LatestPerEntity(snapshots).Values.Select(s => new ProjectedWrite(s, IsDelete: s.EntityIsDeleted)),
+                    .. extraWrites ?? [],
+                ];
+                await ProjectAsync(dbContext, writes);
+                if (writes.Count > 0 && afterProjectedWrite is not null)
                 {
-                    await afterProjectedWrite(latest.Values);
+                    await afterProjectedWrite(writes);
                 }
             }
 
@@ -92,16 +117,17 @@ internal class FastProjection
 
     private async Task ProjectAsync(
         ICrdtDbContext dbContext,
-        Dictionary<Guid, ObjectSnapshot> latest)
+        List<ProjectedWrite> writes)
     {
+        if (writes.Count == 0) return;
         EnsureSupportedProvider(dbContext.Database.ProviderName);
         var connection = dbContext.Database.GetDbConnection();
         var transaction = dbContext.Database.CurrentTransaction!.GetDbTransaction();
         var sqlHelper = dbContext.Database.GetService<ISqlGenerationHelper>();
 
         // 3. group by projected CLR type and order the types so FK parents are written first
-        var byType = latest.Values
-            .GroupBy(s => s.Entity.DbObject.GetType())
+        var byType = writes
+            .GroupBy(w => w.Snapshot.Entity.DbObject.GetType())
             .ToDictionary(g => g.Key, g => g.ToList());
         var orderedTypes = OrderTypesByDependency(dbContext.Model, byType.Keys);
 
@@ -109,7 +135,7 @@ internal class FastProjection
         // same batch; children before parents (reverse dependency order) to satisfy FK constraints.
         for (var i = orderedTypes.Count - 1; i >= 0; i--)
         {
-            var deleted = byType[orderedTypes[i]].Where(s => s.EntityIsDeleted).ToList();
+            var deleted = byType[orderedTypes[i]].Where(w => w.IsDelete).Select(w => w.Snapshot).ToList();
             if (deleted.Count == 0) continue;
             var info = GetTableInfo(dbContext, orderedTypes[i], sqlHelper);
             await DeletePerQueryAsync(connection, transaction, info, deleted);
@@ -118,7 +144,7 @@ internal class FastProjection
         // upserts: parents first
         foreach (var type in orderedTypes)
         {
-            var live = byType[type].Where(s => !s.EntityIsDeleted).ToList();
+            var live = byType[type].Where(w => !w.IsDelete).Select(w => w.Snapshot).ToList();
             if (live.Count == 0) continue;
             var info = GetTableInfo(dbContext, type, sqlHelper);
             // within a single type's batch, order rows so a row referenced by another row's

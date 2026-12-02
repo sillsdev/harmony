@@ -11,6 +11,12 @@ public class Word : IObjectBase<Word>
     public DateTimeOffset? DeletedAt { get; set; }
     public Word? Antonym { get; set; }
     public Guid? AntonymId { get; set; }
+    /// <summary>
+    /// A copy of the antonym's text, kept so a word can be shown with its antonym without loading it. The change that
+    /// sets the antonym fills it in, and a reaction on <see cref="Word"/> updates it when the antonym is renamed, see
+    /// <see cref="CrdtSampleKernel.UpdateAntonymText"/>.
+    /// </summary>
+    public string? AntonymText { get; set; }
     public Guid? ImageResourceId { get; set; }
     public List<Tag> Tags { get; set; } = new();
 
@@ -31,6 +37,7 @@ public class Word : IObjectBase<Word>
         {
             AntonymId = null;
             Antonym = null;
+            AntonymText = null;
         }
     }
 
@@ -43,6 +50,7 @@ public class Word : IObjectBase<Word>
             Note = Note,
             Antonym = Antonym,
             AntonymId = AntonymId,
+            AntonymText = AntonymText,
             DeletedAt = DeletedAt,
             ImageResourceId = ImageResourceId,
             Tags = Tags.Select(t => t.Copy()).Cast<Tag>().ToList(),

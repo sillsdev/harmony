@@ -1,0 +1,106 @@
+﻿{
+  $type: ReplayState,
+  Snapshots: [
+    {
+      $type: LatestSnapshot,
+      EntityId: Guid_1,
+      TypeName: Word,
+      Commit: 6,
+      IsRoot: false,
+      Deleted: true,
+      Entity: {
+        $type: Word,
+        Text: hot,
+        Id: Guid_1,
+        DeletedAt: DateTimeOffset_1
+      }
+    },
+    {
+      $type: LatestSnapshot,
+      EntityId: Guid_2,
+      TypeName: Word,
+      Commit: 10,
+      IsRoot: false,
+      Deleted: false,
+      Entity: {
+        $type: Word,
+        Text: cold,
+        Note: low temperature,
+        Id: Guid_2
+      }
+    },
+    {
+      $type: LatestSnapshot,
+      EntityId: Guid_3,
+      TypeName: Word,
+      Commit: 7,
+      IsRoot: false,
+      Deleted: false,
+      Entity: {
+        $type: Word,
+        Text: warm,
+        Id: Guid_3
+      }
+    },
+    {
+      $type: LatestSnapshot,
+      EntityId: Guid_4,
+      TypeName: Definition,
+      Commit: 6,
+      IsRoot: false,
+      Deleted: true,
+      Entity: {
+        $type: Definition,
+        Id: Guid_4,
+        Text: high temperature,
+        PartOfSpeech: adjective,
+        WordId: Guid_1,
+        DeletedAt: DateTimeOffset_1
+      }
+    },
+    {
+      $type: LatestSnapshot,
+      EntityId: Guid_5,
+      TypeName: Example,
+      Commit: 9,
+      IsRoot: true,
+      Deleted: true,
+      Entity: {
+        $type: Example,
+        Id: Guid_5,
+        DeletedAt: DateTimeOffset_2,
+        DefinitionId: Guid_4,
+        Text: the stove is hot
+      }
+    },
+    {
+      $type: LatestSnapshot,
+      EntityId: Guid_6,
+      TypeName: Definition,
+      Commit: 8,
+      IsRoot: true,
+      Deleted: true,
+      Entity: {
+        $type: Definition,
+        Id: Guid_6,
+        Text: spicy,
+        PartOfSpeech: adjective,
+        WordId: Guid_1,
+        DeletedAt: DateTimeOffset_3
+      }
+    }
+  ],
+  Words: [
+    {
+      $type: Word,
+      Text: cold,
+      Note: low temperature,
+      Id: Guid_2
+    },
+    {
+      $type: Word,
+      Text: warm,
+      Id: Guid_3
+    }
+  ]
+}

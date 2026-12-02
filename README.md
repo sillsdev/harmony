@@ -215,6 +215,75 @@ To make sure a released version is not modified by accident, add a snapshot test
 > [!NOTE]
 > Model versions add an `AuthoredModelVersion` column to `ChangeEntities` and a `LocalState` table, so an EF migration is required.
 
+### Dynamic changes
+A change targets one entity. Sometimes a change to one entity has to change another: moving an image from one word to another edits both, and renaming a word has to update every word that keeps a copy of its text. A dynamic change does that. It is an ordinary change object that is never stored in a commit or synced. Each client derives it again whenever it replays the commit that caused it, and its result is stored under that commit.
+
+There are two ways to produce one.
+
+**Emit** from a change, when the change itself knows what else has to happen. [`MoveWordImageChange`](src/SIL.Harmony.Sample/Changes/MoveWordImageChange.cs) is authored against the word that holds the image:
+```C#
+public override async ValueTask ApplyChange(Word entity, IChangeContext context)
+{
+    //an earlier move got here first
+    if (entity.ImageResourceId != ImageId) return;
+    if (await context.IsObjectDeleted(ToWordId)) return;
+
+    entity.ImageResourceId = null;
+    context.Emit(new AddWordImageChange(ToWordId, ImageId));
+}
+```
+When two clients move the same image at the same time, the move that sorts second finds the image gone and does nothing, so the image ends up on one word. Authoring the move as two changes, a removal and an addition, would leave it on both targets.
+
+**React**, when the entity that changes can't know who depends on it. A reaction is a function registered for an entity type. It runs each time a change, authored or dynamic, leaves a new state for an entity of that type, and it emits. The sample keeps `Word.AntonymText` current this way:
+```C#
+config.Reactions.On<Word>("antonym-text", order: 10, async (before, after, context) =>
+{
+    if (before is null || before.Text == after.Text) return;
+    await foreach (var referrer in context.GetObjectsReferencing(after.Id).OfType<Word>())
+    {
+        if (referrer.AntonymId == after.Id) context.Emit(new SetAntonymTextChange(referrer.Id, after.Text));
+    }
+});
+```
+`before` is null when the change created the entity. A reaction runs for creates, edits, deletes and revives, including the changes it emits itself, so it has to compare `before` and `after` and return when nothing it cares about changed. The name identifies the reaction in the database and must stay the same. Reactions of one entity type run lowest `order` first, and two of them can't share an order, so moving a registration in code can't change how history replays.
+
+A reaction keeps a derived value current, but it can't give it a first value: nothing changed on the antonym when a word starts referencing it. The change that sets the reference fills the value in, as [`SetAntonymReferenceChange`](src/SIL.Harmony.Sample/Changes/SetAntonymReferenceChange.cs) does.
+
+#### How they apply
+- Dynamic changes apply right after the change that caused them, first in first out, before the next change of the commit. A dynamic change can emit, and what it emits joins the back of the same queue. After each change Harmony's delete cascade runs first, then your reactions.
+- A dynamic change applies like an authored one: it can edit, create, delete or revive, and reads through the same `IChangeContext`. One rule differs: an edit of an entity that never existed is skipped where an authored one throws. It applies to a deleted entity, so check `IsObjectDeleted` when that matters.
+- A dynamic change that creates an entity needs `HarmonyConfig.MissingEntityHandling = MissingEntityHandling.Skip`. A commit that arrives late can make replay stop creating the entity, and an authored edit a user made to it is then left without a target. With the default, `Throw`, that edit fails the sync; with `Skip`, replay skips it and logs a warning. Authoring an edit of an entity that never existed throws either way. Changing the setting needs a model version.
+- `GetObjectsReferencing` and `GetObjectsOfType` return entities ordered by id, so a loop over them emits in the same order on every client.
+- A dynamic change type needs no `$type` name and is not listed in a model version.
+- A chain of dynamic changes may be at most `HarmonyConfig.MaxCascadeDepth` long (64 by default). Authoring a commit that goes deeper throws; a commit already in history is replayed with the changes past the cap dropped, and an error is logged. Changing the cap needs a model version.
+- If anything in the cascade of an authored change throws, the authored change fails with it. For a change from a newer model version that means it is skipped together with everything it caused.
+- Everything a dynamic change or a reaction does must depend only on the change and on what the context returns. A clock, a random value or state outside the context gives each client a different result.
+
+#### Deletes
+The delete cascade is a reaction built into Harmony. When a change sets `DeletedAt` on a live entity, each entity that references it gets a dynamic change that calls its `RemoveReference`, in id order. An entity that deletes itself there sets off the cascade again, which is how a delete travels from a word to its definitions and on to their examples.
+
+#### Model versions
+Making a change emit, adding a reaction, or altering either one changes how history replays, exactly like altering `ApplyChange`. Add a model version that lists the authored change types whose replay is affected: the type that now emits, or the types that trigger the reaction and the types that set what it maintains.
+
+These types usually have changes in history from before the new version, so pass `invalidateFrom: 0`. Without it only changes authored at the new version or later are replayed:
+```C#
+config.ModelVersionBuilder
+    .Add(2, "Antonym text", v => v
+        .Change<SetAntonymReferenceChange>(invalidateFrom: 0)
+        .Change<NewWordChange>(invalidateFrom: 0)
+        .Change<SetWordTextChange>(invalidateFrom: 0));
+config.Reactions.On<Word>("antonym-text", order: 10, UpdateAntonymText);
+```
+`ReconcileModelVersions` stores the names and orders of the registered reactions, and throws when they differ from what is stored and no model version was added. It can't see a change to the body of a reaction, or a change that starts emitting, so those are yours to remember. A snapshot test of `HarmonyConfig.DescribeReactions()` next to the one for `DescribeModelVersions()` helps.
+
+Clients on an older app version don't have the new emit or reaction, so until they upgrade their snapshots differ from those of newer clients. The model version brings them in line when they upgrade.
+
+#### Testing a change that emits
+The context Harmony passes to a change implements `IEmittingChangeContext`. To test a change against your own `IChangeContext`, implement that interface on it and record what `Emit` receives.
+
+> [!NOTE]
+> Dynamic changes need no EF migration: the reaction names are stored in the existing `LocalState` table.
+
 ## Development
 
 ### SemVer commit messages

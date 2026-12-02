@@ -14,6 +14,6 @@ public class NewWordChange(Guid entityId, string text, string? note = null, Guid
     {
         var antonym = AntonymId is null ? null : await context.GetCurrent<Word>(AntonymId.Value);
         antonym = antonym is { DeletedAt: null } ? antonym : null;
-        return new Word { Text = Text, Note = Note, Id = EntityId, Antonym = antonym, AntonymId = antonym?.Id };
+        return new Word { Text = Text, Note = Note, Id = EntityId, Antonym = antonym, AntonymId = antonym?.Id, AntonymText = antonym?.Text };
     }
 }

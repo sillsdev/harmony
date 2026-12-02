@@ -203,6 +203,7 @@
     Properties: 
       Id (Guid) Required PK AfterSave:Throw ValueGenerated.OnAdd
       AntonymId (Guid?) FK Index
+      AntonymText (string)
       DeletedAt (DateTimeOffset?)
       ImageResourceId (Guid?)
       Note (string)

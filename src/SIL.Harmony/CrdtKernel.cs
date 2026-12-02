@@ -1,5 +1,4 @@
 using System.Text.Json;
-using EFCore.ComplexIndexes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -29,8 +28,6 @@ public static class CrdtKernel
         where TFactory : class, ICrdtDbContextFactory
     {
         services.AddCrdtDataCore(configureCrdt);
-        //without this EnsureCreated skips the Commits complex indexes, EFCore.ComplexIndexes only wires its differ at design time
-        services.ConfigureDbContext<TContext>(options => options.UseComplexIndexes());
         services.AddScoped<ICrdtDbContextFactory, TFactory>();
         return services;
     }

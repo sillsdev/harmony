@@ -26,10 +26,11 @@ public sealed class ProjectedEntityChange
     public required ObjectSnapshot Snapshot { get; init; }
 
     /// <summary>
-    /// The entity as it was projected before this batch was applied: null when it didn't exist then or was deleted.
-    /// It's the state before the batch, not where the replay resumed from, so a commit that arrives out of order and
-    /// rewinds history still sees what the projected tables held. Never an intermediate state from within the batch.
-    /// Always null when the batch replays all of history (e.g. a regenerate), which re-projects every entity anyway.
+    /// The entity as projected before this batch: null when it didn't exist, was deleted, or was another type.
+    /// Not where the replay resumed from, so a commit that arrives out of order and rewinds history still sees what
+    /// the projected tables held.
+    /// Always null when the batch replays all of history (e.g. a regenerate), which first empties the projected tables;
+    /// an entity that replay no longer produces gets no change at all.
     /// </summary>
     public object? Previous { get; init; }
 }

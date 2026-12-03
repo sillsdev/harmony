@@ -73,6 +73,33 @@ public class WriteQueryPlanTests
             ]);
     }
 
+    [Fact]
+    public async Task RewindingWithAnInterceptor_DoesNotGroupTheWholeHistory()
+    {
+        var plans = new QueryPlanRecorder();
+        await using var dataModelTest = new DataModelTestBase(alwaysValidate: false, configure: services =>
+        {
+            services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans));
+            services.AddScoped<IProjectedEntityInterceptor, NoOpInterceptor>();
+        });
+        var wordId = Guid.NewGuid();
+        var first = await dataModelTest.WriteNextChange(dataModelTest.SetWord(wordId, "first"));
+        var latest = await dataModelTest.WriteChangeAt(first.DateTime.AddHours(2), dataModelTest.SetWord(wordId, "latest"));
+        plans.Steps.Clear();
+
+        await dataModelTest.WriteChangeBefore(latest, dataModelTest.SetWord(wordId, "between"));
+
+        plans.Steps.Should().Contain(step => step.Sql.Contains("json_each"), "the rewound entities' current snapshots should be read by id");
+        ShouldReadSnapshotsByIndexWheneverScanningS(plans);
+        plans.Steps.Where(step => step.Plan.StartsWith("SCAN", StringComparison.Ordinal))
+            .Select(step => step.Plan).Distinct()
+            .Should().BeSubsetOf([
+                "SCAN s",
+                "SCAN json_each VIRTUAL TABLE INDEX 1:",
+                "SCAN CONSTANT ROW",
+            ]);
+    }
+
     private sealed class NoOpInterceptor : IProjectedEntityInterceptor
     {
         public ValueTask OnProjectedEntitiesChanged(ProjectedEntityBatch batch) => ValueTask.CompletedTask;

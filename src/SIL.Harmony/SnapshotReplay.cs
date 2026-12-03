@@ -47,8 +47,8 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
         var (checkpoint, commitsToApply) = window;
         if (commitsToApply.Count == 0) return;
 
-        //the deletes below rewind these entities to the checkpoint, so capture what was projected before the batch first.
-        //A replay from nothing skips this: reading every snapshot is slow, and fails after a downgrade on entity types this build doesn't know
+        //read before the delete below rewinds them. A replay from nothing skips this: reading every snapshot is slow,
+        //and fails after a downgrade on entity types this build doesn't know
         var rewound = checkpoint is not null && repo.ShouldNotifyProjectedChanges()
             ? await repo.CurrentSnapshotsRewoundBy(checkpoint)
             : null;
@@ -74,10 +74,6 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
         await repo.AddSnapshots(replay.Snapshots, replay.CheckpointFlags, rewound is null ? null : PreBatchSnapshots(replay, rewound));
     }
 
-    /// <summary>
-    /// Each replayed entity's snapshot from before the batch: the replay's baseline already holds it, unless the rewind
-    /// deleted it, in which case it was captured beforehand.
-    /// </summary>
     private static Dictionary<Guid, ObjectSnapshot?> PreBatchSnapshots(
         SnapshotWorker.ReplayResult replay,
         Dictionary<Guid, ObjectSnapshot> rewound)

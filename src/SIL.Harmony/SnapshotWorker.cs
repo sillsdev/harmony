@@ -23,7 +23,6 @@ internal class SnapshotWorker : ISnapshotView
     private readonly Dictionary<Guid, ObjectSnapshot> _latestSnapshots = [];
     /// <summary>superseded snapshots the policy says must still be persisted</summary>
     private readonly List<ObjectSnapshot> _keptSupersededSnapshots = [];
-    /// <summary>each entity's snapshot in the baseline, for every entity this replay records a snapshot of</summary>
     private readonly Dictionary<Guid, ObjectSnapshot?> _baselineSnapshots = [];
 
     /// <param name="baseline">the snapshots the commits are applied on top of</param>
@@ -55,6 +54,7 @@ internal class SnapshotWorker : ISnapshotView
     /// The snapshots to persist, and which of the batch commits a later replay can resume from.
     /// Persisting both is the caller's job.
     /// </summary>
+    /// <returns>also each replayed entity's baseline snapshot, see <see cref="ReplayResult.BaselineSnapshots"/></returns>
     internal static async Task<ReplayResult> ComputeNewSnapshotsAndCheckpoints(
         ISnapshotView baseline, SortedSet<Commit> commits, HarmonyConfig crdtConfig, ILogger logger, ReplayPolicy policy = default)
     {
@@ -64,8 +64,6 @@ internal class SnapshotWorker : ISnapshotView
         return new ReplayResult(snapshots, worker._checkpointPolicy.CheckpointFlags(), worker._baselineSnapshots);
     }
 
-    /// <param name="Snapshots">the snapshots to persist</param>
-    /// <param name="CheckpointFlags">which of the batch commits a later replay can resume from</param>
     /// <param name="BaselineSnapshots">for every entity in <paramref name="Snapshots"/>, its snapshot in the baseline;
     /// null when the baseline didn't have it</param>
     internal sealed record ReplayResult(

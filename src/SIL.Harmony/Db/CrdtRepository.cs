@@ -195,10 +195,15 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
 
     public async Task DeleteSnapshotsAfter(Commit commit)
     {
+        await SnapshotsAfter(commit).ExecuteDeleteAsync();
+    }
+
+    private IQueryable<ObjectSnapshot> SnapshotsAfter(Commit commit)
+    {
         //going through the commits the snapshots hang off beats filtering the snapshots themselves: the sort key lives
         //on Commits, so the direct form has to join every snapshot row to its commit
         var staleCommitIds = Commits.WhereAfter(commit).Select(c => c.Id);
-        await Snapshots.Where(s => staleCommitIds.Contains(s.CommitId)).ExecuteDeleteAsync();
+        return Snapshots.Where(s => staleCommitIds.Contains(s.CommitId));
     }
 
     public async Task DeleteSnapshotsAndProjectedTables()
@@ -280,17 +285,16 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// The current snapshot of every entity whose current snapshot a replay resuming from <paramref name="resumeFrom"/>
-    /// is about to delete: those with a snapshot after it.
-    /// Every other entity's current snapshot survives the delete, so the replay's baseline still has it.
+    /// The current snapshot of every entity whose current snapshot <see cref="DeleteSnapshotsAfter"/> is about to delete
+    /// when a replay resumes from <paramref name="resumeFrom"/>. Every other entity's current snapshot survives the
+    /// delete, so the replay's baseline still has it.
     /// </summary>
     public async Task<Dictionary<Guid, ObjectSnapshot>> CurrentSnapshotsRewoundBy(CheckpointCommit resumeFrom)
     {
-        var staleCommitIds = Commits.WhereAfter(resumeFrom.Commit).Select(c => c.Id);
-        var rewoundEntityIds = await Snapshots.Where(s => staleCommitIds.Contains(s.CommitId))
-            .Select(s => s.EntityId).Distinct().ToListAsync();
+        var rewoundEntityIds = await SnapshotsAfter(resumeFrom.Commit).Select(s => s.EntityId).Distinct().ToListAsync();
         if (rewoundEntityIds.Count == 0) return [];
         return await DbSnapshotView.CurrentSnapshotsQuery(_dbContext, upToInclusive: null, CandidateFilter.EntityIds(rewoundEntityIds))
+            .Include(s => s.Commit)
             .ToDictionaryAsync(s => s.EntityId);
     }
 
@@ -405,8 +409,7 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     /// <summary>
     /// Saves the snapshots and, with them, which commits a later replay can resume from.
     /// </summary>
-    /// <param name="preBatchSnapshots">each entity's snapshot from before the batch, which becomes
-    /// <see cref="ProjectedEntityChange.Previous"/>; null leaves it null</param>
+    /// <param name="preBatchSnapshots">becomes <see cref="ProjectedEntityChange.Previous"/>; null leaves it null</param>
     public Task AddSnapshots(IEnumerable<ObjectSnapshot> snapshots,
         IReadOnlyList<CheckpointFlag> checkpointFlags,
         IReadOnlyDictionary<Guid, ObjectSnapshot?>? preBatchSnapshots = null)
@@ -448,6 +451,7 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
                 Kind = snapshot.EntityIsDeleted ? ProjectedChangeKind.Delete : ProjectedChangeKind.Upsert,
                 Snapshot = snapshot,
                 Previous = preBatchSnapshots?.GetValueOrDefault(snapshot.EntityId) is { EntityIsDeleted: false } previous
+                    && previous.Entity.DbObject.GetType() == entity.GetType()
                     ? previous.Entity.DbObject
                     : null
             });

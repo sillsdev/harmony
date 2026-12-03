@@ -315,13 +315,12 @@ public class ProjectedEntityInterceptorTests
         var id = Guid.NewGuid();
 
         await fixture.WriteNextChange(new NewWordChange(id, "a"));
-        await fixture.DataModel.AddManyChanges(Guid.NewGuid(),
-            [new SetWordTextChange(id, "b"), new SetWordTextChange(id, "c")],
-            () => null,
-            changesPerCommitMax: 1);
+        await fixture.AddCommitsViaSync([
+            fixture.CommitAt(fixture.NextDate(), new SetWordTextChange(id, "b")),
+            fixture.CommitAt(fixture.NextDate(), new SetWordTextChange(id, "c"))
+        ]);
 
         var change = LastChangeFor(interceptor, id);
-        change.Snapshot.Commit.ChangeEntities.Should().ContainSingle("each change got its own commit");
         ((Word)change.Entity).Text.Should().Be("c");
         change.Previous.Should().BeOfType<Word>().Which.Text.Should().Be("a");
     }
@@ -359,6 +358,36 @@ public class ProjectedEntityInterceptorTests
 
         LastChangeFor(interceptor, id).Previous.Should().BeNull();
         LastChangeFor(interceptor, earlierId).Previous.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Previous_is_null_for_a_create_that_resumes_from_a_checkpoint()
+    {
+        var interceptor = new RecordingInterceptor();
+        var fixture = CreateWithInterceptor(interceptor);
+        var id = Guid.NewGuid();
+
+        await fixture.WriteNextChange(new NewWordChange(Guid.NewGuid(), "other"));
+        await fixture.WriteNextChange(new NewWordChange(id, "a"));
+
+        LastChangeFor(interceptor, id).Previous.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Previous_is_null_when_an_out_of_order_commit_gives_the_id_to_another_type()
+    {
+        var interceptor = new RecordingInterceptor();
+        var fixture = CreateWithInterceptor(interceptor);
+        var id = Guid.NewGuid();
+
+        var first = await fixture.WriteNextChange(new NewWordChange(Guid.NewGuid(), "other"));
+        var word = await fixture.WriteChangeAt(first.DateTime.AddHours(2), new NewWordChange(id, "a"));
+        //the tag now comes first, so the replay skips the later word create on its id
+        await fixture.WriteChangeBefore(word, new SetTagChange(id, "t"));
+
+        var change = LastChangeFor(interceptor, id);
+        change.ClrType.Should().Be<Tag>();
+        change.Previous.Should().BeNull();
     }
 
     private sealed class OrderRecordingInterceptor(

@@ -47,6 +47,12 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
         var (checkpoint, commitsToApply) = window;
         if (commitsToApply.Count == 0) return;
 
+        //read before the delete below rewinds them. A replay from nothing skips this: reading every snapshot is slow,
+        //and fails after a downgrade on entity types this build doesn't know
+        var rewound = checkpoint is not null && repo.ShouldNotifyProjectedChanges()
+            ? await repo.CurrentSnapshotsRewoundBy(checkpoint)
+            : null;
+
         ISnapshotView baseline;
         // A database with no checkpoints replays all of history,
         // which is what we want, because it will trigger creating checkpoints
@@ -64,8 +70,20 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
         }
 
         await PreloadTouched(baseline, commitsToApply);
-        var (newSnapshots, checkpoints) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(baseline, commitsToApply, Config, logger, policy);
-        await repo.AddSnapshots(newSnapshots, checkpoints);
+        var replay = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(baseline, commitsToApply, Config, logger, policy);
+        await repo.AddSnapshots(replay.Snapshots, replay.CheckpointFlags, rewound is null ? null : PreBatchSnapshots(replay, rewound));
+    }
+
+    private static Dictionary<Guid, ObjectSnapshot?> PreBatchSnapshots(
+        SnapshotWorker.ReplayResult replay,
+        Dictionary<Guid, ObjectSnapshot> rewound)
+    {
+        var preBatch = new Dictionary<Guid, ObjectSnapshot?>(replay.BaselineSnapshots);
+        foreach (var entityId in replay.BaselineSnapshots.Keys)
+        {
+            if (rewound.TryGetValue(entityId, out var snapshot)) preBatch[entityId] = snapshot;
+        }
+        return preBatch;
     }
 
     /// <summary>Rebuilds every snapshot from all of history.</summary>

@@ -63,10 +63,10 @@ public class CascadeDeleteTests() : DataModelTestBase(configure: RegisterLinks)
     [Fact]
     public async Task DeletingAWord_RemovesTheCascadeDeletedDefinitionFromALinkReachedAfterIt()
     {
-        var definitionId = Guid.NewGuid();
-        var linkId = Guid.NewGuid();
-        // in one commit the definition is reached first, because it was touched first
-        await WriteNextChange([..WordDefinitionAndLink(definitionId, linkId), DeleteWord(_wordId)]);
+        // the definition is reached first, so its cascade updates the link before the loop gets to it
+        var definitionId = new Guid("00000000-0000-0000-0000-000000000001");
+        var linkId = new Guid("ffffffff-ffff-ffff-ffff-ffffffffffff");
+        await WriteNextChange([.. WordDefinitionAndLink(definitionId, linkId), DeleteWord(_wordId)]);
 
         var link = await DataModel.GetLatest<DefinitionLink>(linkId);
         link.Should().NotBeNull();

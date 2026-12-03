@@ -286,14 +286,13 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     /// </summary>
     public async Task<Dictionary<Guid, ObjectSnapshot>> CurrentSnapshotsRewoundBy(CheckpointCommit? resumeFrom)
     {
-        var current = CurrentSnapshots();
-        if (resumeFrom is not null)
-        {
-            var staleCommitIds = Commits.WhereAfter(resumeFrom.Commit).Select(c => c.Id);
-            var rewoundEntityIds = Snapshots.Where(s => staleCommitIds.Contains(s.CommitId)).Select(s => s.EntityId);
-            current = current.Where(s => rewoundEntityIds.Contains(s.EntityId));
-        }
-        return await current.ToDictionaryAsync(s => s.EntityId);
+        if (resumeFrom is null) return await CurrentSnapshots().ToDictionaryAsync(s => s.EntityId);
+        var staleCommitIds = Commits.WhereAfter(resumeFrom.Commit).Select(c => c.Id);
+        var rewoundEntityIds = await Snapshots.Where(s => staleCommitIds.Contains(s.CommitId))
+            .Select(s => s.EntityId).Distinct().ToListAsync();
+        if (rewoundEntityIds.Count == 0) return [];
+        return await DbSnapshotView.CurrentSnapshotsQuery(_dbContext, upToInclusive: null, CandidateFilter.EntityIds(rewoundEntityIds))
+            .ToDictionaryAsync(s => s.EntityId);
     }
 
     public IQueryable<Commit> CurrentCommits()

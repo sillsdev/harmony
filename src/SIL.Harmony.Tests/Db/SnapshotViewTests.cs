@@ -82,7 +82,7 @@ public class SnapshotViewTests : DataModelTestBase
         var view = repo.CurrentSnapshotView();
         await view.PreloadAsync([wordId, otherWordId, missingId]);
 
-        //preloaded ids are cache hits, so a missed id would read as an entity that doesn't exist
+        //PreloadAsync caches misses as null, so a broken id filter shows up here as a missing entity, not as a query
         ((Word)(await view.GetAsync(wordId))!.Entity.DbObject).Text.Should().Be("second");
         (await view.GetAsync(otherWordId)).Should().NotBeNull();
         (await view.GetAsync(missingId)).Should().BeNull();

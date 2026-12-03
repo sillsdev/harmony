@@ -156,7 +156,7 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
 
     public async Task PreloadAsync(IReadOnlyCollection<Guid> entityIds)
     {
-        if (_complete) return;
+        if (_complete || entityIds.Count == 0) return;
         var found = await CurrentSnapshotsQuery(dbContext, upToInclusive, CandidateFilter.EntityIds(entityIds))
             .Include(s => s.Commit)
             .ToDictionaryAsync(s => s.EntityId);

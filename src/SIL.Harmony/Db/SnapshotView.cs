@@ -90,7 +90,6 @@ internal sealed class EmptySnapshotView : ISnapshotView
 /// <param name="upToInclusive">null means the current table</param>
 internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclusive) : ISnapshotView
 {
-    private readonly IQueryable<ObjectSnapshot> _currentSnapshots = CurrentSnapshotsQuery(dbContext, upToInclusive);
     /// <summary>a null value is an entity known to have no snapshot</summary>
     private readonly Dictionary<Guid, ObjectSnapshot?> _cache = [];
     /// <summary>set once <see cref="PreloadAllAsync"/> has run: from then on anything missing from <see cref="_cache"/> does not exist</summary>
@@ -128,8 +127,7 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
             yield break;
         }
 
-        var currentSnapshots = candidates is null ? _currentSnapshots : CurrentSnapshotsQuery(dbContext, upToInclusive, candidates);
-        await foreach (var snapshot in currentSnapshots.Where(predicate)
+        await foreach (var snapshot in CurrentSnapshotsQuery(dbContext, upToInclusive, candidates).Where(predicate)
             .Include(s => s.Commit).AsAsyncEnumerable())
         {
             yield return snapshot;
@@ -148,7 +146,7 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
     public async Task PreloadAllAsync()
     {
         if (_complete) return;
-        await foreach (var snapshot in _currentSnapshots.Include(s => s.Commit).AsAsyncEnumerable())
+        await foreach (var snapshot in CurrentSnapshotsQuery(dbContext, upToInclusive).Include(s => s.Commit).AsAsyncEnumerable())
         {
             _cache[snapshot.EntityId] = snapshot;
         }

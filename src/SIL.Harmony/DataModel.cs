@@ -24,19 +24,28 @@ public class DataModel : ISyncable, IAsyncDisposable
     private readonly IHybridDateTimeProvider _timeProvider;
     private readonly IOptions<HarmonyConfig> _crdtConfig;
     private readonly ILogger<DataModel> _logger;
+    private readonly ModelVersionService _modelVersionService;
+    private readonly SyncService _syncService;
+    private readonly SnapshotReplay _snapshotReplay;
 
     //constructor must be internal because CrdtRepository is internal
     internal DataModel(CrdtRepositoryFactory crdtRepositoryFactory,
         JsonSerializerOptions serializerOptions,
         IHybridDateTimeProvider timeProvider,
         IOptions<HarmonyConfig> crdtConfig,
-        ILogger<DataModel> logger)
+        ILogger<DataModel> logger,
+        ModelVersionService modelVersionService,
+        SyncService syncService,
+        SnapshotReplay snapshotReplay)
     {
+        _snapshotReplay = snapshotReplay;
         _crdtRepositoryFactory = crdtRepositoryFactory;
         _serializerOptions = serializerOptions;
         _timeProvider = timeProvider;
         _crdtConfig = crdtConfig;
         _logger = logger;
+        _modelVersionService = modelVersionService;
+        _syncService = syncService;
     }
 
 
@@ -74,7 +83,7 @@ public class DataModel : ISyncable, IAsyncDisposable
 
         await using var transaction = await repo.BeginTransactionAsync();
         var replayWindow = await repo.AddCommits(commits);
-        await UpdateSnapshots(repo, replayWindow);
+        await UpdateSnapshots(repo, replayWindow, ReplayPolicy.StrictFor(commits));
         if (AlwaysValidate) await ValidateCommits(repo);
         await transaction.CommitAsync();
     }
@@ -98,7 +107,7 @@ public class DataModel : ISyncable, IAsyncDisposable
             HybridDateTime = _timeProvider.GetDateTime(),
             Metadata = commitMetadata ?? new()
         };
-        commit.ChangeEntities.AddRange(changes.Select((c, i) => ToChangeEntity(c, i, commit.Id)));
+        commit.ChangeEntities.AddRange(changes.Select((c, i) => ToChangeEntity(c, i, commit.Id, _crdtConfig.Value)));
         return commit;
     }
 
@@ -111,7 +120,7 @@ public class DataModel : ISyncable, IAsyncDisposable
 
         await using var transaction = repo.IsInTransaction ? null : await repo.BeginTransactionAsync();
         var replayWindow = await repo.AddCommit(commit);
-        await UpdateSnapshots(repo, replayWindow);
+        await UpdateSnapshots(repo, replayWindow, ReplayPolicy.StrictFor([commit]));
 
         if (AlwaysValidate) await ValidateCommits(repo);
 
@@ -119,35 +128,45 @@ public class DataModel : ISyncable, IAsyncDisposable
         if (transaction is not null) await transaction.CommitAsync();
     }
 
-    internal static ChangeEntity<IChange> ToChangeEntity(IChange change, int index, Guid commitId)
+    internal static ChangeEntity<IChange> ToChangeEntity(IChange change, int index, Guid commitId, HarmonyConfig config)
     {
+        if (!config.IsRegisteredChangeType(change.GetType()))
+            throw new ArgumentException(
+                $"Change type {change.GetType().FullName} is not registered, list it with {nameof(ModelVersionChanges)}.{nameof(ModelVersionChanges.Change)}<T>() in a model version",
+                nameof(change));
         return new ChangeEntity<IChange>()
         {
             Change = change,
             CommitId = commitId,
             EntityId = change.EntityId,
-            Index = index
+            Index = index,
+            AuthoredModelVersion = config.CurrentModelVersion
         };
     }
 
-    async Task ISyncable.AddRangeFromSync(IEnumerable<Commit> commits)
+    async Task<Commit[]> ISyncable.AddRangeFromSync(IEnumerable<Commit> commitsEnumerable)
     {
-        commits = commits.ToArray();
+        var commits = commitsEnumerable.ToArray();
         try
         {
             await using var repo = await _crdtRepositoryFactory.CreateRepository();
             using var locked = await repo.Lock();
             repo.ClearChangeTracker();
             _timeProvider.TakeLatestTime(commits.Select(c => c.HybridDateTime));
-            var (oldestChange, newCommits) = await repo.FilterExistingCommits(commits.ToArray());
-            //no changes added
-            if (oldestChange is null || newCommits is []) return;
-
-            await using var transaction = await repo.BeginTransactionAsync();
-            var replayWindow = await repo.AddCommits(newCommits);
-            await UpdateSnapshots(repo, replayWindow);
-            if (AlwaysValidate) await ValidateCommits(repo);
-            await transaction.CommitAsync();
+            var (oldestChange, newCommits) = await repo.FilterExistingCommits(commits);
+            if (oldestChange is null || newCommits is []) return [];
+            CrdtRepository.ReplayWindow replayWindow;
+            await using (var transaction = await repo.BeginTransactionAsync())
+            {
+                replayWindow = await repo.AddCommits(newCommits);
+                await UpdateSnapshots(repo, replayWindow, ReplayPolicy.Lenient);
+                if (AlwaysValidate) await ValidateCommits(repo);
+                await transaction.CommitAsync();
+            }
+            //a window resuming from nothing rebuilt every snapshot, the first sync into an empty database is the
+            //big one, since it pulls the whole project. Any later full rebuild is small, so compacting after it is cheap
+            if (replayWindow.ResumeFrom is null) await repo.CompactDatabase();
+            return newCommits;
         }
         catch (DbUpdateException e)
         {
@@ -182,53 +201,9 @@ public class DataModel : ISyncable, IAsyncDisposable
         return ValueTask.FromResult(true);
     }
 
-    /// <summary>
-    /// Rebuilds every snapshot the window covers by replaying its commits onto the state it resumes from.
-    /// A window resuming from nothing rebuilds all of history.
-    /// </summary>
-    private async Task UpdateSnapshots(CrdtRepository repo, CrdtRepository.ReplayWindow window)
+    private Task UpdateSnapshots(CrdtRepository repo, CrdtRepository.ReplayWindow window, ReplayPolicy policy)
     {
-        var (checkpoint, commitsToApply) = window;
-        if (commitsToApply.Count == 0) return;
-
-        //the deletes below rewind these entities to the checkpoint, so capture what was projected before the batch first
-        var rewound = repo.ShouldNotifyProjectedChanges() ? await repo.CurrentSnapshotsRewoundBy(checkpoint) : null;
-
-        ISnapshotView baseline;
-        // A database with no checkpoints replays all of history,
-        // which is what we want, because it will trigger creating checkpoints
-        if (checkpoint is null)
-        {
-            await repo.DeleteSnapshotsAndProjectedTables();
-            //the delete left the table empty, so there's nothing to query
-            baseline = EmptySnapshotView.Instance;
-        }
-        else
-        {
-            await repo.DeleteSnapshotsAfter(checkpoint.Commit);
-            //the current table is the state at the checkpoint, because the delete above just made it so
-            baseline = repo.CurrentSnapshotView();
-        }
-
-        await PreloadTouched(baseline, commitsToApply);
-        var replay = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(baseline, commitsToApply, _crdtConfig.Value);
-        await repo.AddSnapshots(replay.Snapshots, replay.CheckpointFlags, rewound is null ? null : PreBatchSnapshots(replay, rewound));
-    }
-
-    /// <summary>
-    /// Each replayed entity's snapshot from before the batch: the replay's baseline already holds it, unless the rewind
-    /// deleted it, in which case it was captured beforehand.
-    /// </summary>
-    private static Dictionary<Guid, ObjectSnapshot?> PreBatchSnapshots(
-        SnapshotWorker.ReplayResult replay,
-        Dictionary<Guid, ObjectSnapshot> rewound)
-    {
-        var preBatch = new Dictionary<Guid, ObjectSnapshot?>(replay.BaselineSnapshots);
-        foreach (var entityId in replay.BaselineSnapshots.Keys)
-        {
-            if (rewound.TryGetValue(entityId, out var snapshot)) preBatch[entityId] = snapshot;
-        }
-        return preBatch;
+        return _snapshotReplay.UpdateSnapshots(repo, window, policy);
     }
 
     private async Task ValidateCommits(CrdtRepository repo)
@@ -256,12 +231,66 @@ public class DataModel : ISyncable, IAsyncDisposable
         await using var repo = await _crdtRepositoryFactory.CreateRepository();
         using var locked = await repo.Lock();
         repo.ClearChangeTracker();
-        await using var transaction = await repo.BeginTransactionAsync();
-        var wholeHistory = await repo.WholeHistory();
-        //Replay does nothing without commits, which would leave snapshots with no history behind them in place
-        if (wholeHistory.Commits.Count == 0) await repo.DeleteSnapshotsAndProjectedTables();
-        else await UpdateSnapshots(repo, wholeHistory);
-        await transaction.CommitAsync();
+        await using (var transaction = await repo.BeginTransactionAsync())
+        {
+            await _snapshotReplay.RegenerateAll(repo);
+            await transaction.CommitAsync();
+        }
+        //every snapshot and projected row was just deleted and rewritten, so the file is mostly free pages now.
+        //Still under the lock so nothing writes between the rebuild and the cleanup
+        await repo.CompactDatabase();
+    }
+
+    /// <summary>
+    /// Reclaims the space a mass delete left behind and refreshes the query planner statistics, SQLite only.
+    /// Runs on its own after <see cref="RegenerateSnapshots"/> and after the first sync into an empty database;
+    /// call it after any other bulk delete the application does. Expensive: it rewrites the whole file and
+    /// holds the write lock while it does, so not something to run after every sync
+    /// </summary>
+    public async Task CompactDatabase()
+    {
+        await using var repo = await _crdtRepositoryFactory.CreateRepository();
+        using var locked = await repo.Lock();
+        await repo.CompactDatabase();
+    }
+
+    /// <inheritdoc cref="ModelVersionService.ReconcileModelVersions"/>
+    public Task<ModelVersionReconcileResult> ReconcileModelVersions()
+    {
+        return _modelVersionService.ReconcileModelVersions();
+    }
+
+    /// <summary>
+    /// Gets a value from the local state, which is stored in this database and never synced.
+    /// Keys starting with <c>harmony:</c> are used by Harmony itself, apps should use their own prefix.
+    /// </summary>
+    /// <returns>the value, or default when the key doesn't exist</returns>
+    public async Task<T?> GetLocalState<T>(string key)
+    {
+        return await _crdtRepositoryFactory.Execute(repo => repo.GetLocalState<T>(key));
+    }
+
+    /// <summary>
+    /// Adds or replaces a value in the local state, the value is stored as json.
+    /// </summary>
+    /// <inheritdoc cref="GetLocalState{T}"/>
+    public async Task SetLocalState<T>(string key, T value)
+    {
+        await using var repo = await _crdtRepositoryFactory.CreateRepository();
+        //the write is read-then-add, so two first writes to a key would both add it
+        using var locked = await repo.Lock();
+        await repo.SetLocalState(key, value);
+    }
+
+    /// <summary>
+    /// Removes a value from the local state, does nothing when the key doesn't exist.
+    /// </summary>
+    /// <inheritdoc cref="GetLocalState{T}"/>
+    public async Task RemoveLocalState(string key)
+    {
+        await using var repo = await _crdtRepositoryFactory.CreateRepository();
+        using var locked = await repo.Lock();
+        await repo.RemoveLocalState(key);
     }
 
     public async Task<ObjectSnapshot> GetLatestSnapshotByObjectId(Guid entityId)
@@ -322,10 +351,12 @@ public class DataModel : ISyncable, IAsyncDisposable
     public async Task<Dictionary<Guid, ObjectSnapshot>> GetSnapshotsAtCommit(Commit commit)
     {
         await using var repo = await _crdtRepositoryFactory.CreateRepository();
+        //held so a sync can't rewrite snapshots part way through the read and hand it a mix of two histories
+        using var locked = await repo.Lock();
         var (baseline, commitsToReplay) = await ResumeFromCheckpoint(commit, repo);
         //loading everything up front makes every lookup during the replay a cache hit
         await baseline.PreloadAllAsync();
-        var updatedSnapshotView = await SnapshotWorker.ReplayCommits(baseline, commitsToReplay, _crdtConfig.Value);
+        var updatedSnapshotView = await _snapshotReplay.ReplayCommits(baseline, commitsToReplay);
         return await updatedSnapshotView.All()
             .ToDictionaryAsync(s => s.EntityId);
     }
@@ -341,6 +372,7 @@ public class DataModel : ISyncable, IAsyncDisposable
     public async Task<T> GetAtCommit<T>(Guid commitId, Guid entityId)
     {
         await using var repo = await _crdtRepositoryFactory.CreateRepository();
+        using var locked = await repo.Lock();
         var commit = await repo.CurrentCommits().SingleAsync(c => c.Id == commitId);
         return await GetAtCommit<T>(commit, entityId, repo);
     }
@@ -348,6 +380,7 @@ public class DataModel : ISyncable, IAsyncDisposable
     public async Task<T> GetAtCommit<T>(Commit commit, Guid entityId)
     {
         await using var repo = await _crdtRepositoryFactory.CreateRepository();
+        using var locked = await repo.Lock();
         return await GetAtCommit<T>(commit, entityId, repo);
     }
 
@@ -361,6 +394,7 @@ public class DataModel : ISyncable, IAsyncDisposable
     public async Task<T?> GetBeforeCommit<T>(Guid commitId, Guid entityId)
     {
         await using var repo = await _crdtRepositoryFactory.CreateRepository();
+        using var locked = await repo.Lock();
         var commit = await repo.CurrentCommits().SingleAsync(c => c.Id == commitId);
         return await GetBeforeCommit<T>(commit, entityId, repo);
     }
@@ -368,6 +402,7 @@ public class DataModel : ISyncable, IAsyncDisposable
     public async Task<T?> GetBeforeCommit<T>(Commit commit, Guid entityId)
     {
         await using var repo = await _crdtRepositoryFactory.CreateRepository();
+        using var locked = await repo.Lock();
         return await GetBeforeCommit<T>(commit, entityId, repo);
     }
 
@@ -396,9 +431,58 @@ public class DataModel : ISyncable, IAsyncDisposable
         }
 
         //we don't have a persisted snapshot in the correct state, so rebuild it
+        return await (await ReplayToCommit(commit, repo)).GetAsync(entityId);
+    }
+
+    /// <summary>
+    /// Replays history up to the commit once, for reading several entities as of it. A single entity is cheaper through
+    /// <see cref="GetAtCommit{T}(Guid, Guid)"/>, which can skip the replay. The replay holds the repository lock so a sync
+    /// can't land part way through it; later reads of entities the replay didn't touch go to the database and aren't protected.
+    /// </summary>
+    public Task<ModelAtCommit> OpenAtCommit(Commit commit) => OpenAtCommit(commit.Id);
+
+    /// <inheritdoc cref="OpenAtCommit(Commit)"/>
+    public async Task<ModelAtCommit> OpenAtCommit(Guid commitId)
+    {
+        return (await Open(async repo => await repo.CurrentCommits().AsNoTracking().SingleAsync(c => c.Id == commitId)))!;
+    }
+
+    /// <summary><see cref="OpenAtCommit(Commit)"/> at the commit before this one; null before the first commit</summary>
+    public Task<ModelAtCommit?> OpenBeforeCommit(Commit commit) => OpenBeforeCommit(commit.Id);
+
+    /// <inheritdoc cref="OpenBeforeCommit(Commit)"/>
+    public Task<ModelAtCommit?> OpenBeforeCommit(Guid commitId)
+    {
+        return Open(async repo => await repo.FindPreviousCommit(await repo.CurrentCommits().AsNoTracking().SingleAsync(c => c.Id == commitId)));
+    }
+
+    private async Task<ModelAtCommit?> Open(Func<CrdtRepository, Task<Commit?>> findCommit)
+    {
+        var repo = await _crdtRepositoryFactory.CreateRepository();
+        try
+        {
+            using var locked = await repo.Lock();
+            var commit = await findCommit(repo);
+            if (commit is null)
+            {
+                await repo.DisposeAsync();
+                return null;
+            }
+
+            return new ModelAtCommit(repo, await ReplayToCommit(commit, repo), commit, _crdtConfig.Value);
+        }
+        catch
+        {
+            await repo.DisposeAsync();
+            throw;
+        }
+    }
+
+    private async Task<ISnapshotView> ReplayToCommit(Commit commit, CrdtRepository repo)
+    {
         var (baseline, commitsToReplay) = await ResumeFromCheckpoint(commit, repo);
-        await PreloadTouched(baseline, commitsToReplay);
-        return await (await SnapshotWorker.ReplayCommits(baseline, commitsToReplay, _crdtConfig.Value)).GetAsync(entityId);
+        await _snapshotReplay.PreloadTouched(baseline, commitsToReplay);
+        return await _snapshotReplay.ReplayCommits(baseline, commitsToReplay);
     }
 
     /// <summary>
@@ -412,13 +496,6 @@ public class DataModel : ISyncable, IAsyncDisposable
         var checkpoint = await repo.FindCheckpointAtOrBefore(commit);
         var commitsToReplay = await repo.GetCommitsBetween(afterExclusive: checkpoint, upToInclusive: commit);
         return (repo.SnapshotViewAsOf(checkpoint), commitsToReplay);
-    }
-
-    /// <summary>one query for every entity the commits touch beats a lookup per entity only for large batches</summary>
-    private async Task PreloadTouched(ISnapshotView baseline, IEnumerable<Commit> commits)
-    {
-        var entityIds = commits.SelectMany(c => c.ChangeEntities.Select(ce => ce.EntityId)).ToHashSet();
-        if (entityIds.Count > _crdtConfig.Value.PrefetchSnapshotsBreakpoint) await baseline.PreloadAsync(entityIds);
     }
 
     public async Task<SyncState> GetSyncState()
@@ -435,12 +512,12 @@ public class DataModel : ISyncable, IAsyncDisposable
 
     public async Task<SyncResults> SyncWith(ISyncable remoteModel)
     {
-        return await SyncHelper.SyncWith(this, remoteModel, _serializerOptions);
+        return await _syncService.SyncWith(this, remoteModel);
     }
 
     public async Task SyncMany(ISyncable[] remotes)
     {
-        await SyncHelper.SyncMany(this, remotes, _serializerOptions);
+        await _syncService.SyncMany(this, remotes);
     }
 
     public ValueTask DisposeAsync()

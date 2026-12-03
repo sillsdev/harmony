@@ -44,24 +44,25 @@ public static class CrdtSampleKernel
     public static void ConfigureSample(HarmonyConfig config)
     {
         config.EnableProjectedTables = true;
-        config.ChangeTypeListBuilder
-            .Add<NewWordChange>()
-            .Add<NewDefinitionChange>()
-            .Add<NewExampleChange>()
-            .Add<EditExampleChange>()
-            .Add<SetWordTextChange>()
-            .Add<SetWordNoteChange>()
-            .Add<SetAntonymReferenceChange>()
-            .Add<AddWordImageChange>()
-            .Add<SetOrderChange<Definition>>()
-            .Add<SetDefinitionPartOfSpeechChange>()
-            .Add<SetTagChange>()
-            .Add<TagWordChange>()
-            .Add<DeleteChange<Word>>()
-            .Add<DeleteChange<Definition>>()
-            .Add<DeleteChange<Example>>()
-            .Add<DeleteChange<Tag>>()
-            ;
+        config.ModelVersionBuilder
+            .Add(0, "Before model versions", v => v
+                .Change<NewWordChange>()
+                .Change<NewDefinitionChange>()
+                .Change<NewExampleChange>()
+                .Change<EditExampleChange>()
+                .Change<SetWordTextChange>()
+                .Change<SetWordNoteChange>()
+                .Change<SetAntonymReferenceChange>()
+                .Change<AddWordImageChange>()
+                .Change<SetOrderChange<Definition>>()
+                .Change<SetDefinitionPartOfSpeechChange>()
+                .Change<SetTagChange>()
+                .Change<TagWordChange>()
+                .Change<DeleteChange<Word>>()
+                .Change<DeleteChange<Definition>>()
+                .Change<DeleteChange<Example>>()
+                .Change<DeleteChange<Tag>>()
+                .RemoteResourceChanges<MediaMetadata>());
         config.ObjectTypeListBuilder.DefaultAdapter()
             .Add<Word>(builder =>
             {

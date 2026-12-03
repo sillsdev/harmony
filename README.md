@@ -55,7 +55,7 @@ Once you have created your CRDT objects, you need to tell Harmony about them. Up
 services.AddCrdtData<SampleDbContext>(config =>
 {
 // add the following lines
-    config.ObjectTypeListBuilder
+    config.ObjectTypeListBuilder.DefaultAdapter()
         .Add<Word>()
         .Add<Definition>()
         .Add<Example>();
@@ -98,13 +98,13 @@ This is a fairly simple change, it can either create a new Word entry, or if the
 > [!TIP]
 > The [Sample](src/Crdt.Sample/Changes) project contain a number of reference changes which are good examples for a couple different change types. There are also a built in [`DeleteChange<T>`](https://github.com/hahn-kev/harmony/blob/external-db-context/src/Crdt/Changes/DeleteChange.cs)
 
-Once you have created your change types, you need to tell Harmony about them. Again update the config callback passed into `AddCrdtData`
+Once you have created your change types, you need to tell Harmony about them by listing them in a model version, see [Model versions](#model-versions). Again update the config callback passed into `AddCrdtData`
 ```C#
 services.AddCrdtData<SampleDbContext>(config =>
 {
-// add the following line
-    config.ChangeTypeListBuilder.Add<SetWordTextChange>();
-    config.ObjectTypeListBuilder
+// add the following lines
+    config.ModelVersionBuilder.Add(0, "Before model versions", v => v.Change<SetWordTextChange>());
+    config.ObjectTypeListBuilder.DefaultAdapter()
         .Add<Word>()
         .Add<Definition>()
         .Add<Example>();
@@ -177,6 +177,43 @@ ISyncable remoteModel;
 await dataModel.SyncWith(remoteModel);
 ```
 It's that easy. All the heavy lifting is done by the interface which is fairly simple to implement.
+
+### Model versions
+Clients on different app versions sync with each other, so an older app receives changes a newer app authored. It skips the ones whose type it doesn't know (stored as `OpaqueChange` with `UnknownChangeHandling.Fallback`) and applies the rest with its old code. A change from a newer version that throws when applied (say, a patch of a property the old model doesn't have) is skipped and logged as a warning, so it doesn't fail the sync; a change from the app's own version or older that throws still fails it. When the older app upgrades, those changes must be replayed.
+
+Model versions make that possible, and they are how change types are registered. Declare them in order, numbered from 0, each listing the change types it added or changed. Version 0 lists every change type that existed before model versions. Every change is stored with the number of the authoring app's latest version, whether or not that version lists the change's type, so a change authored by a newer app carries a number the older app doesn't have yet. Startup fails if no versions are declared, or if a version calls `RemoteResourceChanges<TMetadata>` without a matching `AddCrdtRemoteResources<TMetadata>`, or the other way around. Only add versions at the end, never modify a released one:
+```C#
+services.AddCrdtRemoteResources<MediaMetadata>();
+services.AddCrdtData<AppDbContext>(config =>
+{
+    config.ModelVersionBuilder
+        .Add(0, "Before model versions", v => v
+            .Change<NewWordChange>()
+            .Change<SetWordTextChange>()
+            //the change types AddCrdtRemoteResources needs
+            .RemoteResourceChanges<MediaMetadata>())
+        .Add(1, "Word notes", v => v.Change<SetWordNoteChange>())
+        //a major version regenerates all snapshots on upgrade
+        .AddMajor(2, "Reference rewrite", v => v.Change<SetWordTextChange>());
+});
+```
+Call `ReconcileModelVersions` when you open a database, before you use it. A database with nothing stored is at version 0. For each type listed by a version newer than the stored one, it invalidates the changes authored with that version or later, and rebuilds the snapshots from the checkpoint before the oldest of them. A replayed change that throws now fails the reconcile, since it's no longer from a newer version. A major version, or a downgrade, regenerates all snapshots. It throws if an applied version was modified. Querying changes by type is supported on SQLite only.
+```C#
+await dataModel.ReconcileModelVersions();
+```
+Listing a type invalidates only the changes authored by apps on the new version or later. When the new behavior must also apply to older changes, pass `invalidateFrom` with the model version to invalidate from. That covers a released version that changed how a type applies but forgot to list it: its apps still stamped their changes with its own number, so invalidating from that version replays only the changes those apps and later ones authored:
+```C#
+config.ModelVersionBuilder
+    .Add(0, "Before model versions", v => v.Change<SetWordNoteChange>().Change<SetTagChange>())
+    .Add(1, "Word notes", v => v.Change<SetWordNoteChange>())
+    //changed how SetTagChange applies but forgot to list it, its apps authored tags as version 2
+    .Add(2, "Notes again", v => v.Change<SetWordNoteChange>())
+    .Add(3, "Fix tags", v => v.Change<SetTagChange>(invalidateFrom: 2));
+```
+To make sure a released version is not modified by accident, add a snapshot test of `HarmonyConfig.DescribeModelVersions()` to your app. A new version only adds a line at the end of the snapshot.
+
+> [!NOTE]
+> Model versions add an `AuthoredModelVersion` column to `ChangeEntities` and a `LocalState` table, so an EF migration is required.
 
 ## Development
 

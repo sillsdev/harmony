@@ -60,19 +60,31 @@ public static class CrdtKernel
             .Validate(
                 config => config.MaxChangesBetweenSnapshotCheckpoints >= 1,
                 $"{nameof(HarmonyConfig.MaxChangesBetweenSnapshotCheckpoints)} must be at least 1")
-            .PostConfigure(crdtConfig => crdtConfig.ObjectTypeListBuilder.Freeze());
+            .PostConfigure(crdtConfig =>
+            {
+                crdtConfig.ObjectTypeListBuilder.Freeze();
+                crdtConfig.ModelVersionBuilder.Freeze();
+            });
+        services.AddSingleton<IValidateOptions<HarmonyConfig>, ModelVersionsValidator>();
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<HarmonyConfig>>().Value.JsonSerializerOptions);
         services.AddSingleton(TimeProvider.System);
         services.AddScoped<IHybridDateTimeProvider>(NewTimeProvider);
         services.AddSingleton<FastProjection>();
         services.AddScoped<CrdtRepositoryFactory>();
+        services.AddSingleton<SnapshotReplay>();
+        services.AddScoped<ModelVersionService>();
+        services.AddSingleton<SyncService>();
+        services.AddSingleton<IJsonSyncableFactory, JsonSyncableFactory>();
         //must use factory method because DataModel constructor is internal
         services.AddScoped<DataModel>(provider => new DataModel(
             provider.GetRequiredService<CrdtRepositoryFactory>(),
             provider.GetRequiredService<JsonSerializerOptions>(),
             provider.GetRequiredService<IHybridDateTimeProvider>(),
             provider.GetRequiredService<IOptions<HarmonyConfig>>(),
-            provider.GetRequiredService<ILogger<DataModel>>()
+            provider.GetRequiredService<ILogger<DataModel>>(),
+            provider.GetRequiredService<ModelVersionService>(),
+            provider.GetRequiredService<SyncService>(),
+            provider.GetRequiredService<SnapshotReplay>()
         ));
         return services;
     }

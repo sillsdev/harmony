@@ -138,7 +138,8 @@ public class ResourceService<TMetadata> where TMetadata : class
         finally
         {
             //if upload throws at any point we will at least save the changes that did get made.
-            await _dataModel.AddChanges(clientId, changes, commitMetadata);
+            //when the first upload throws there is nothing to save, and AddChanges would write an empty commit
+            if (changes.Count > 0) await _dataModel.AddChanges(clientId, changes, commitMetadata);
         }
     }
 
@@ -216,6 +217,41 @@ public class ResourceService<TMetadata> where TMetadata : class
             LocalPath = LocalResourcePaths.Normalize(_crdtConfig.Value, path)
         };
         if (!localResource.FileExists()) throw new FileNotFoundException(localResource.LocalPath);
+        return localResource;
+    }
+
+    /// <summary>
+    /// record that a copy of an already known resource's file exists at <paramref name="localPath"/>,
+    /// for example after copying it from another device. No commit is made, so the resource's
+    /// <see cref="RemoteResource{TMetadata}.RemoteId"/> and pending upload state are unchanged.
+    /// </summary>
+    /// <remarks>
+    /// If a local copy is already recorded and its file still exists, that copy is kept and returned
+    /// and <paramref name="localPath"/> is ignored. If the recorded file is missing, the path is replaced.
+    /// </remarks>
+    /// <param name="resourceId">id of an existing, non-deleted <see cref="RemoteResource{TMetadata}"/></param>
+    /// <param name="localPath">path to the file on the local machine; a relative path is relative to the cache directory</param>
+    /// <returns>the local resource now recorded for <paramref name="resourceId"/></returns>
+    /// <exception cref="FileNotFoundException">the file at <paramref name="localPath"/> does not exist</exception>
+    /// <exception cref="EntityNotFoundException">no non-deleted resource with <paramref name="resourceId"/> exists</exception>
+    public async Task<LocalResource> AddLocalCopy(Guid resourceId, string localPath)
+    {
+        ValidateResourcesSetup();
+        var localResource = NewLocalResource(resourceId, localPath);
+        await using var repo = await _crdtRepositoryFactory.CreateRepository();
+        var remoteResource = await repo.GetCurrent<RemoteResource<TMetadata>>(resourceId);
+        if (remoteResource is null or { DeletedAt: not null })
+            throw new EntityNotFoundException($"Unable to find resource {resourceId}");
+
+        var existing = await repo.GetLocalResource(resourceId);
+        if (existing is not null)
+        {
+            if (existing.FileExists()) return existing;
+            await repo.UpdateLocalResource(localResource);
+            return localResource;
+        }
+
+        await repo.AddLocalResource(localResource);
         return localResource;
     }
 

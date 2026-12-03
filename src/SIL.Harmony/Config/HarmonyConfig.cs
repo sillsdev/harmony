@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.EntityFrameworkCore;
@@ -23,8 +24,6 @@ public class HarmonyConfig
     internal static readonly ProjectedEntitiesChangedDelegate DefaultOnProjectedEntitiesChanged =
         static _ => ValueTask.CompletedTask;
 
-    public int PrefetchSnapshotsBreakpoint { get; set; } = 220; //not exactly sure the right number, but 200 is slower with the query, in release builds
-
     public ProjectedEntitiesChangedDelegate OnProjectedEntitiesChanged { get; set; } =
         DefaultOnProjectedEntitiesChanged;
 
@@ -44,8 +43,16 @@ public class HarmonyConfig
     /// to preserve unknown changes as <see cref="OpaqueChange"/>.
     /// </summary>
     public UnknownChangeHandling UnknownChangeHandling { get; set; } = UnknownChangeHandling.Throw;
-    public ChangeTypeListBuilder ChangeTypeListBuilder { get; } = new();
-    public IReadOnlyList<RegisteredChangeType> ChangeTypes => ChangeTypeListBuilder.Types;
+    /// <summary>
+    /// The ordered list of model versions, which also registers the change types, see <see cref="ModelVersionBuilder"/>.
+    /// </summary>
+    public ModelVersionBuilder ModelVersionBuilder { get; } = new();
+    public IReadOnlyList<RegisteredChangeType> ChangeTypes => ModelVersionBuilder.ChangeTypes;
+    public IReadOnlyList<ModelVersion> ModelVersions => ModelVersionBuilder.Versions;
+    /// <summary>the number of the last model version, which every change this app authors is stored with</summary>
+    public int CurrentModelVersion => ModelVersions.Count == 0
+        ? throw new InvalidOperationException("No model versions are declared, see " + nameof(ModelVersionBuilder))
+        : ModelVersions[^1].Number;
     public ObjectTypeListBuilder ObjectTypeListBuilder { get; } = new();
     public IEnumerable<Type> ObjectTypes => ObjectTypeListBuilder.AdapterProviders.SelectMany(p => p.GetRegistrations().Select(r => r.ObjectDbType));
     public JsonSerializerOptions JsonSerializerOptions => _lazyJsonSerializerOptions.Value;
@@ -100,19 +107,51 @@ public class HarmonyConfig
         _jsonOptionsBuilder.Configure(configure);
     }
 
+    internal bool IsRegisteredChangeType(Type type) => _lazyChangeDiscriminatorMaps.Value.ByType.ContainsKey(type);
+
+    /// <summary>the change's <c>$type</c> discriminator</summary>
+    internal string ChangeTypeName(IChange change)
+    {
+        if (change is OpaqueChange opaque) return opaque.TypeName;
+        return _lazyChangeDiscriminatorMaps.Value.ByType.TryGetValue(change.GetType(), out var name)
+            ? name
+            : change.GetType().Name;
+    }
+
     private ChangeDiscriminatorMaps BuildChangeDiscriminatorMaps()
     {
-        ChangeTypeListBuilder.Freeze();
+        ModelVersionBuilder.Freeze();
 
-        var knownChanges = new Dictionary<string, Type>(ChangeTypeListBuilder.Types.Count);
-        var discriminators = new Dictionary<Type, string>(ChangeTypeListBuilder.Types.Count);
-        foreach (var changeType in ChangeTypeListBuilder.Types)
+        var knownChanges = new Dictionary<string, Type>(ChangeTypes.Count);
+        var discriminators = new Dictionary<Type, string>(ChangeTypes.Count);
+        foreach (var changeType in ChangeTypes)
         {
             knownChanges.Add(changeType.Discriminator, changeType.Type);
             discriminators.Add(changeType.Type, changeType.Discriminator);
         }
 
         return new ChangeDiscriminatorMaps(knownChanges, discriminators);
+    }
+
+    /// <summary>
+    /// A stable text form of <see cref="ModelVersions"/>, one line per version.
+    /// Use it in a snapshot test so a released version can't be modified by accident: the snapshot may only grow at the end.
+    /// </summary>
+    public string DescribeModelVersions()
+    {
+        var builder = new StringBuilder();
+        foreach (var version in ModelVersions)
+        {
+            builder.Append(version.Number)
+                .Append(version.Major ? " major " : " ")
+                .Append(version.Name)
+                .Append(": ")
+                .AppendJoin(", ", version.Changes.Select(c => c.InvalidateFrom == version.Number
+                    ? c.ChangeType
+                    : $"{c.ChangeType} invalidates from {c.InvalidateFrom}"))
+                .Append('\n');
+        }
+        return builder.ToString();
     }
 
     private sealed record ChangeDiscriminatorMaps(
@@ -134,7 +173,7 @@ public class HarmonyConfig
 
     private void JsonTypeModifier(JsonTypeInfo typeInfo)
     {
-        ChangeTypeListBuilder.Freeze();
+        ModelVersionBuilder.Freeze();
         ObjectTypeListBuilder.Freeze();
         var changeTypeDiscriminators = _lazyChangeDiscriminatorMaps.Value.ByType;
 
@@ -198,11 +237,6 @@ public class HarmonyConfig
                         : JsonSerializer.Deserialize<TMetadata>(json, (JsonSerializerOptions?)null)
                 );
         });
-        ChangeTypeListBuilder.Add<RemoteResourceUploadedChange<TMetadata>>();
-        ChangeTypeListBuilder.Add<CreateRemoteResourceChange<TMetadata>>();
-        ChangeTypeListBuilder.Add<CreateRemoteResourcePendingUploadChange<TMetadata>>();
-        ChangeTypeListBuilder.Add<SetRemoteResourceMetadataChange<TMetadata>>();
-        ChangeTypeListBuilder.Add<DeleteRemoteResourceChange<TMetadata>>();
         ObjectTypeListBuilder.ModelConfigurations.Add((builder, config) =>
         {
             var entity = builder.Entity<LocalResource>();

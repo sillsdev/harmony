@@ -35,11 +35,7 @@ public class WriteQueryPlanTests
         await dataModelTest.WriteNextChange(wordIds.Select(id => dataModelTest.SetWord(id, "second")));
 
         plans.Steps.Should().Contain(step => step.Sql.Contains("json_each"), "the write should prefetch");
-        //"SCAN s" could be the prefetched rows or the snapshots table, so every command with one has to read the table by index
-        plans.Steps.GroupBy(step => step.Sql)
-            .Where(command => command.Any(step => step.Plan == "SCAN s"))
-            .Should().AllSatisfy(command => command.Select(step => step.Plan)
-                .Should().Contain("SEARCH s USING INDEX IX_Snapshots_EntityId (EntityId=?)"));
+        ShouldReadSnapshotsByIndexWheneverScanningS(plans);
         plans.Steps.Where(step => step.Plan.StartsWith("SCAN", StringComparison.Ordinal))
             .Select(step => step.Plan).Distinct()
             .Should().BeSubsetOf([
@@ -64,6 +60,7 @@ public class WriteQueryPlanTests
         await dataModelTest.WriteNextChange(dataModelTest.DeleteWord(wordId));
 
         plans.Steps.Should().Contain(step => step.Sql.Contains("instr(\"References\""), "the delete should look up what references the word");
+        ShouldReadSnapshotsByIndexWheneverScanningS(plans);
         //scanning the snapshots for the id is the point; grouping every entity's history is what this guards against
         plans.Steps.Where(step => step.Plan.StartsWith("SCAN", StringComparison.Ordinal))
             .Select(step => step.Plan).Distinct()
@@ -79,6 +76,15 @@ public class WriteQueryPlanTests
     private sealed class NoOpInterceptor : IProjectedEntityInterceptor
     {
         public ValueTask OnProjectedEntitiesChanged(ProjectedEntityBatch batch) => ValueTask.CompletedTask;
+    }
+
+    /// <summary>"SCAN s" could be the candidate rows or the whole snapshots table, so every command with one has to read the table by index</summary>
+    private static void ShouldReadSnapshotsByIndexWheneverScanningS(QueryPlanRecorder plans)
+    {
+        plans.Steps.GroupBy(step => step.Sql)
+            .Where(command => command.Any(step => step.Plan == "SCAN s"))
+            .Should().AllSatisfy(command => command.Select(step => step.Plan)
+                .Should().Contain("SEARCH s USING INDEX IX_Snapshots_EntityId (EntityId=?)"));
     }
 
     private sealed record PlanStep(string Plan, string Sql);

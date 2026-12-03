@@ -47,8 +47,11 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
         var (checkpoint, commitsToApply) = window;
         if (commitsToApply.Count == 0) return;
 
-        //the deletes below rewind these entities to the checkpoint, so capture what was projected before the batch first
-        var rewound = repo.ShouldNotifyProjectedChanges() ? await repo.CurrentSnapshotsRewoundBy(checkpoint) : null;
+        //the deletes below rewind these entities to the checkpoint, so capture what was projected before the batch first.
+        //A replay from nothing skips this: reading every snapshot is slow, and fails after a downgrade on entity types this build doesn't know
+        var rewound = checkpoint is not null && repo.ShouldNotifyProjectedChanges()
+            ? await repo.CurrentSnapshotsRewoundBy(checkpoint)
+            : null;
 
         ISnapshotView baseline;
         // A database with no checkpoints replays all of history,

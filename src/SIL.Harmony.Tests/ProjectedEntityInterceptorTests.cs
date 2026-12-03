@@ -345,7 +345,7 @@ public class ProjectedEntityInterceptorTests
     }
 
     [Fact]
-    public async Task Previous_is_the_projected_state_when_a_commit_before_all_history_replays_from_nothing()
+    public async Task Previous_is_null_when_a_commit_before_all_history_replays_from_nothing()
     {
         var interceptor = new RecordingInterceptor();
         var fixture = CreateWithInterceptor(interceptor);
@@ -357,7 +357,7 @@ public class ProjectedEntityInterceptorTests
         //no checkpoint precedes it, so every snapshot and projected row is deleted and all of history replays
         await fixture.WriteChangeBefore(create, new NewWordChange(earlierId, "earlier"));
 
-        LastChangeFor(interceptor, id).Previous.Should().BeOfType<Word>().Which.Text.Should().Be("c");
+        LastChangeFor(interceptor, id).Previous.Should().BeNull();
         LastChangeFor(interceptor, earlierId).Previous.Should().BeNull();
     }
 

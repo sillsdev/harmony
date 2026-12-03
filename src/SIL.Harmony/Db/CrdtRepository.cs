@@ -281,12 +281,11 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// The current snapshot of every entity whose current snapshot a replay resuming from <paramref name="resumeFrom"/>
-    /// is about to delete: those with a snapshot after it, or every entity when it is null.
+    /// is about to delete: those with a snapshot after it.
     /// Every other entity's current snapshot survives the delete, so the replay's baseline still has it.
     /// </summary>
-    public async Task<Dictionary<Guid, ObjectSnapshot>> CurrentSnapshotsRewoundBy(CheckpointCommit? resumeFrom)
+    public async Task<Dictionary<Guid, ObjectSnapshot>> CurrentSnapshotsRewoundBy(CheckpointCommit resumeFrom)
     {
-        if (resumeFrom is null) return await CurrentSnapshots().ToDictionaryAsync(s => s.EntityId);
         var staleCommitIds = Commits.WhereAfter(resumeFrom.Commit).Select(c => c.Id);
         var rewoundEntityIds = await Snapshots.Where(s => staleCommitIds.Contains(s.CommitId))
             .Select(s => s.EntityId).Distinct().ToListAsync();

@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using SIL.Harmony.Changes;
 using SIL.Harmony.Config;
 using SIL.Harmony.Db;
+using SIL.Harmony.Entities;
 using SIL.Harmony.Sample;
 using SIL.Harmony.Sample.Changes;
 using SIL.Harmony.Sample.Models;
@@ -124,6 +125,93 @@ public class SnapshotWorkerTests : CommitTestBase
         //the example only references the definition, so it's deleted by the recursive MarkDeleted
         snapshots.Should().HaveCount(3).And.OnlyContain(s => s.EntityIsDeleted && s.CommitId == delete.Id);
         snapshots.Select(s => s.EntityId).Should().BeEquivalentTo([word.Id, definition.Id, example.Id]);
+    }
+
+    /// <summary>references a word and one of its definitions, so deleting the word reaches the link directly and through the definition</summary>
+    public class DefinitionLink : IObjectBase<DefinitionLink>
+    {
+        public Guid Id { get; init; }
+        public Guid? WordId { get; set; }
+        public Guid? DefinitionId { get; set; }
+        public DateTimeOffset? DeletedAt { get; set; }
+
+        public Guid[] GetReferences() => new[] { WordId, DefinitionId }.OfType<Guid>().ToArray();
+
+        public void RemoveReference(Guid id, CommitBase commit)
+        {
+            if (WordId == id) WordId = null;
+            if (DefinitionId == id) DefinitionId = null;
+        }
+
+        public IObjectBase Copy() => new DefinitionLink { Id = Id, WordId = WordId, DefinitionId = DefinitionId, DeletedAt = DeletedAt };
+    }
+
+    public class NewDefinitionLinkChange(Guid entityId, Guid wordId, Guid definitionId)
+        : CreateChange<DefinitionLink>(entityId), ISelfNamedType<NewDefinitionLinkChange>
+    {
+        public Guid WordId { get; } = wordId;
+        public Guid DefinitionId { get; } = definitionId;
+
+        public override ValueTask<DefinitionLink> NewEntity(Commit commit, IChangeContext context)
+        {
+            return ValueTask.FromResult(new DefinitionLink { Id = EntityId, WordId = WordId, DefinitionId = DefinitionId });
+        }
+    }
+
+    private static readonly Lazy<HarmonyConfig> LazyLinkConfig = new(() =>
+    {
+        var config = new HarmonyConfig();
+        CrdtSampleKernel.ConfigureSample(config);
+        config.ModelVersionBuilder.Add(1, "Definition links", v => v.Change<NewDefinitionLinkChange>());
+        config.ObjectTypeListBuilder.DefaultAdapter().Add<DefinitionLink>();
+        return config;
+    });
+
+    private static readonly Guid LowId = new("00000000-0000-0000-0000-000000000001");
+    private static readonly Guid HighId = new("ffffffff-ffff-ffff-ffff-ffffffffffff");
+
+    [Fact]
+    public async Task ACascadeThatUpdatesAReferrerFirstIsNotOverwrittenByTheOuterDelete()
+    {
+        var word = new Word { Id = Guid.NewGuid(), Text = "hello" };
+        // the definition is reached first, so its cascade updates the link before the outer loop gets to it
+        var definition = new Definition { Id = LowId, Text = "a greeting", Order = 0, PartOfSpeech = "noun", WordId = word.Id };
+        var link = new DefinitionLink { Id = HighId, WordId = word.Id, DefinitionId = definition.Id };
+        var delete = NextCommit(DeleteWord(word.Id));
+
+        var (snapshots, _) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(Baseline(word, definition, link), [delete], LazyLinkConfig.Value, NullLogger.Instance);
+
+        var linkAfter = (DefinitionLink)snapshots.Single(s => s.EntityId == link.Id).Entity.DbObject;
+        linkAfter.WordId.Should().BeNull();
+        linkAfter.DefinitionId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ACascadeArrivesAtTheSameLinkFromABaselineAsFromTheWholeHistory()
+    {
+        var wordId = Guid.NewGuid();
+        var linkId = LowId;
+        var definitionId = HighId;
+        var history = new[]
+        {
+            NextCommit(new NewWordChange(wordId, "hello")),
+            NextCommit(NewDefinition(wordId, "a greeting", "noun", definitionId: definitionId)),
+            NextCommit(new NewDefinitionLinkChange(linkId, wordId, definitionId)),
+        };
+        var delete = NextCommit(DeleteWord(wordId));
+        // like the database, the baseline lists the link before the definition, the reverse of their creation order
+        var baseline = Baseline(
+            new Word { Id = wordId, Text = "hello" },
+            new DefinitionLink { Id = linkId, WordId = wordId, DefinitionId = definitionId },
+            new Definition { Id = definitionId, Text = "a greeting", Order = 0, PartOfSpeech = "noun", WordId = wordId });
+
+        var (incremental, _) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(baseline, [delete], LazyLinkConfig.Value, NullLogger.Instance);
+        var (regenerated, _) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(EmptySnapshotView.Instance, [.. history, delete], LazyLinkConfig.Value, NullLogger.Instance);
+
+        var incrementalLink = incremental.Single(s => s.EntityId == linkId && s.CommitId == delete.Id).Entity.DbObject;
+        var regeneratedLink = regenerated.Single(s => s.EntityId == linkId && s.CommitId == delete.Id).Entity.DbObject;
+        regeneratedLink.Should().BeEquivalentTo(incrementalLink);
+        ((DefinitionLink)regeneratedLink).DefinitionId.Should().BeNull();
     }
 
     [Fact]

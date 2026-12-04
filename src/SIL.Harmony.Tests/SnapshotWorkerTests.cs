@@ -127,23 +127,28 @@ public class SnapshotWorkerTests : CommitTestBase
         snapshots.Select(s => s.EntityId).Should().BeEquivalentTo([word.Id, definition.Id, example.Id]);
     }
 
-    /// <summary>references a word and one of its definitions, so deleting the word reaches the link directly and through the definition</summary>
+    /// <summary>
+    /// references a word and one of its definitions, so deleting the word reaches the link directly and through the definition.
+    /// Records the order its references are removed in, which shows the order the cascade visited it in.
+    /// </summary>
     public class DefinitionLink : IObjectBase<DefinitionLink>
     {
         public Guid Id { get; init; }
         public Guid? WordId { get; set; }
         public Guid? DefinitionId { get; set; }
         public DateTimeOffset? DeletedAt { get; set; }
+        public List<Guid> RemovedReferences { get; init; } = [];
 
         public Guid[] GetReferences() => new[] { WordId, DefinitionId }.OfType<Guid>().ToArray();
 
         public void RemoveReference(Guid id, CommitBase commit)
         {
+            if (WordId == id || DefinitionId == id) RemovedReferences.Add(id);
             if (WordId == id) WordId = null;
             if (DefinitionId == id) DefinitionId = null;
         }
 
-        public IObjectBase Copy() => new DefinitionLink { Id = Id, WordId = WordId, DefinitionId = DefinitionId, DeletedAt = DeletedAt };
+        public IObjectBase Copy() => new DefinitionLink { Id = Id, WordId = WordId, DefinitionId = DefinitionId, DeletedAt = DeletedAt, RemovedReferences = [.. RemovedReferences] };
     }
 
     public class NewDefinitionLinkChange(Guid entityId, Guid wordId, Guid definitionId)
@@ -199,19 +204,18 @@ public class SnapshotWorkerTests : CommitTestBase
             NextCommit(new NewDefinitionLinkChange(linkId, wordId, definitionId)),
         };
         var delete = NextCommit(DeleteWord(wordId));
-        // like the database, the baseline lists the link before the definition, the reverse of their creation order
-        var baseline = Baseline(
-            new Word { Id = wordId, Text = "hello" },
-            new DefinitionLink { Id = linkId, WordId = wordId, DefinitionId = definitionId },
-            new Definition { Id = definitionId, Text = "a greeting", Order = 0, PartOfSpeech = "noun", WordId = wordId });
+        var (historySnapshots, _) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(EmptySnapshotView.Instance, [.. history], LazyLinkConfig.Value, NullLogger.Instance);
+        // lists the link before the definition, the reverse of the order a replay from empty reaches them in
+        var baseline = new FakeSnapshotView([.. historySnapshots.OrderBy(s => s.EntityId)]);
 
         var (incremental, _) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(baseline, [delete], LazyLinkConfig.Value, NullLogger.Instance);
         var (regenerated, _) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(EmptySnapshotView.Instance, [.. history, delete], LazyLinkConfig.Value, NullLogger.Instance);
 
-        var incrementalLink = incremental.Single(s => s.EntityId == linkId && s.CommitId == delete.Id).Entity.DbObject;
-        var regeneratedLink = regenerated.Single(s => s.EntityId == linkId && s.CommitId == delete.Id).Entity.DbObject;
+        var incrementalLink = (DefinitionLink)incremental.Single(s => s.EntityId == linkId && s.CommitId == delete.Id).Entity.DbObject;
+        var regeneratedLink = (DefinitionLink)regenerated.Single(s => s.EntityId == linkId && s.CommitId == delete.Id).Entity.DbObject;
         regeneratedLink.Should().BeEquivalentTo(incrementalLink);
-        ((DefinitionLink)regeneratedLink).DefinitionId.Should().BeNull();
+        regeneratedLink.RemovedReferences.Should().Equal(incrementalLink.RemovedReferences);
+        regeneratedLink.DefinitionId.Should().BeNull();
     }
 
     [Fact]

@@ -197,11 +197,17 @@ internal class SnapshotWorker : ISnapshotView
         // Including deleted shouldn't be necessary, because change objects are responsible for not adding references to deleted entities.
         // But maybe it's a good fallback.
         var toRemoveRefFrom = await ((ISnapshotView)this).WhereReferences(deletedEntityId, includeDeleted: true)
+            .Select(s => s.EntityId)
             .ToArrayAsync();
+        // incremental replay and regeneration list snapshots in different orders; sorting makes them cascade alike
+        Array.Sort(toRemoveRefFrom);
 
         var commit = context.Commit;
-        foreach (var snapshot in toRemoveRefFrom)
+        foreach (var entityId in toRemoveRefFrom)
         {
+            // a nested cascade earlier in this loop may have recorded a newer snapshot
+            var snapshot = await GetAsync(entityId);
+            if (snapshot is null || !snapshot.References.Contains(deletedEntityId)) continue;
             var updatedEntry = snapshot.Entity.Copy();
             var wasDeleted = updatedEntry.DeletedAt.HasValue;
 

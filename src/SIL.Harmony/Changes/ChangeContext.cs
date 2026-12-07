@@ -28,7 +28,7 @@ internal class ChangeContext : IEmittingChangeContext
 
     public IAsyncEnumerable<T> GetObjectsOfType<T>(string jsonTypeName, bool includeDeleted = false) where T : class
     {
-        return OrderedByEntityId(_snapshots.Where(s => (includeDeleted || !s.EntityIsDeleted) && s.TypeName == jsonTypeName))
+        return OrderedByEntityId(_snapshots.WhereTypeName(jsonTypeName, includeDeleted))
             .Select(s => s.Entity.DbObject)
             .OfType<T>();
     }

@@ -2,6 +2,7 @@ using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using SIL.Harmony.Config;
 using SIL.Harmony.Sample;
 
 namespace SIL.Harmony.Tests.Db;
@@ -12,23 +13,73 @@ namespace SIL.Harmony.Tests.Db;
 /// </summary>
 public class WriteQueryPlanTests
 {
-    [Fact]
-    public async Task WritingAChange_DoesNotScanTheHistory()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task Writing_DoesNotScanTheHistory(int entityCount)
     {
         var plans = new QueryPlanRecorder();
         //validation is off because it reads every commit on purpose
         await using var dataModelTest = new DataModelTestBase(alwaysValidate: false, configure: services =>
-            services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans)));
+        {
+            services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans));
+            //this is about Harmony's own queries: the sample's antonym-text reaction looks up what references a word
+            //whose text changed, which scans the snapshots like the delete below does
+            services.Configure<HarmonyConfig>(config => config.Reactions.Clear());
+        });
+        var wordIds = Enumerable.Range(0, entityCount).Select(_ => Guid.NewGuid()).ToArray();
         //the first write has no checkpoint to resume from, so it loads the whole (empty) history, which is a scan
-        await dataModelTest.WriteNextChange(dataModelTest.SetWord(Guid.NewGuid(), "first"));
+        await dataModelTest.WriteNextChange(wordIds.Select(id => dataModelTest.SetWord(id, "first")));
         plans.Steps.Clear();
 
-        await dataModelTest.WriteNextChange(dataModelTest.SetWord(Guid.NewGuid(), "second"));
+        await dataModelTest.WriteNextChange(wordIds.Select(id => dataModelTest.SetWord(id, "second")));
 
-        plans.Steps.Should().NotBeEmpty();
-        plans.Steps.Where(step => step.Plan.StartsWith("SCAN", StringComparison.Ordinal) && step.Plan != "SCAN CONSTANT ROW")
-            .Select(step => $"{step.Plan}: {step.Sql}")
-            .Should().BeEmpty();
+        plans.Steps.Should().Contain(step => step.Sql.Contains("json_each"), "the write should prefetch");
+        ShouldReadSnapshotsByIndexWheneverScanningS(plans);
+        plans.Steps.Where(step => step.Plan.StartsWith("SCAN", StringComparison.Ordinal))
+            .Select(step => step.Plan).Distinct()
+            .Should().BeSubsetOf([
+                //the prefetched rows, and the json_each over the id list
+                "SCAN s",
+                "SCAN json_each VIRTUAL TABLE INDEX 1:",
+                "SCAN CONSTANT ROW",
+            ]);
+    }
+
+    [Fact]
+    public async Task DeletingAReferencedEntity_DoesNotGroupTheWholeHistory()
+    {
+        var plans = new QueryPlanRecorder();
+        await using var dataModelTest = new DataModelTestBase(alwaysValidate: false, configure: services =>
+            services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans)));
+        var wordId = Guid.NewGuid();
+        await dataModelTest.WriteNextChange(dataModelTest.SetWord(wordId, "word"));
+        await dataModelTest.WriteNextChange(dataModelTest.NewDefinition(wordId, "definition", "noun"));
+        plans.Steps.Clear();
+
+        await dataModelTest.WriteNextChange(dataModelTest.DeleteWord(wordId));
+
+        plans.Steps.Should().Contain(step => step.Sql.Contains("instr(\"References\""), "the delete should look up what references the word");
+        ShouldReadSnapshotsByIndexWheneverScanningS(plans);
+        //scanning the snapshots for the id is the point; grouping every entity's history is what this guards against
+        plans.Steps.Where(step => step.Plan.StartsWith("SCAN", StringComparison.Ordinal))
+            .Select(step => step.Plan).Distinct()
+            .Should().BeSubsetOf([
+                "SCAN Snapshots",
+                "SCAN s",
+                "SCAN r VIRTUAL TABLE INDEX 1:",
+                "SCAN json_each VIRTUAL TABLE INDEX 1:",
+                "SCAN CONSTANT ROW",
+            ]);
+    }
+
+    /// <summary>"SCAN s" could be the candidate rows or the whole snapshots table, so every command with one has to read the table by index</summary>
+    private static void ShouldReadSnapshotsByIndexWheneverScanningS(QueryPlanRecorder plans)
+    {
+        plans.Steps.GroupBy(step => step.Sql)
+            .Where(command => command.Any(step => step.Plan == "SCAN s"))
+            .Should().AllSatisfy(command => command.Select(step => step.Plan)
+                .Should().Contain("SEARCH s USING INDEX IX_Snapshots_EntityId (EntityId=?)"));
     }
 
     private sealed record PlanStep(string Plan, string Sql);

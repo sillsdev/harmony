@@ -29,6 +29,12 @@ public class ReactionModelVersionTests : DataModelTestBase
         config.Reactions.On<Word>("antonym-text", order: 50, CrdtSampleKernel.UpdateAntonymText);
     }
 
+    private static void RetargetReaction(HarmonyConfig config)
+    {
+        config.Reactions.Clear();
+        config.Reactions.On<Definition>("antonym-text", order: 10, (_, _, _) => ValueTask.CompletedTask);
+    }
+
     private static void AddModelVersion(HarmonyConfig config) =>
         config.ModelVersionBuilder.AddNext("Reactions changed", v => v.Change<SetWordTextChange>(invalidateFrom: 0));
 
@@ -44,6 +50,7 @@ public class ReactionModelVersionTests : DataModelTestBase
         { "add", AddReaction, "added extra" },
         { "remove", RemoveReactions, "removed antonym-text" },
         { "reorder", MoveReaction, "moved antonym-text from order 10 to 50" },
+        { "retarget", RetargetReaction, "moved antonym-text from entity type Word to Definition" },
     };
 
     [Theory]

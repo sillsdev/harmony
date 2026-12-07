@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using SIL.Harmony.Config;
+using SIL.Harmony.Sample.Changes;
 using SIL.Harmony.Sample.Models;
 using SIL.Harmony.Tests.Helpers;
 using SIL.Harmony.Tests.Mocks;
@@ -50,6 +51,26 @@ public class CascadeDepthTests : DataModelTestBase
         var set = () => new HarmonyConfig().MaxCascadeDepth = -1;
 
         set.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public async Task TheDeleteCascadeIsNotCutOffByTheCap()
+    {
+        //a delete travels as deep as the tree it deletes, as it did before the cap existed
+        await using var model = new DataModelTestBase(configure: services =>
+            services.Configure<HarmonyConfig>(config => config.MaxCascadeDepth = 0));
+        var word = Guid.NewGuid();
+        var definition = Guid.NewGuid();
+        var example = Guid.NewGuid();
+        await model.WriteNextChange(model.SetWord(word, "hot"));
+        await model.WriteNextChange(model.NewDefinition(word, "high temperature", "adjective", definitionId: definition));
+        await model.WriteNextChange(NewExampleChange.FromString(definition, "the stove is hot", example));
+
+        await model.WriteNextChange(model.DeleteWord(word));
+
+        (await model.DataModel.GetLatest<Definition>(definition))!.DeletedAt.Should().NotBeNull();
+        (await model.DataModel.GetLatest<Example>(example))!.DeletedAt.Should().NotBeNull();
+        await model.AssertMatchesRegeneration();
     }
 
     [Fact]

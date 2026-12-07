@@ -3,7 +3,7 @@ using SIL.Harmony.Db;
 
 namespace SIL.Harmony.Changes;
 
-/// <param name="Depth">how many emits lie between the authored change and this one, which is at least 1</param>
+/// <param name="Depth">how many emits lie between the authored change and this one, not counting the delete cascade's</param>
 internal readonly record struct EmittedChange(IChange Change, int Depth);
 
 internal class ChangeContext : IEmittingChangeContext
@@ -50,7 +50,10 @@ internal class ChangeContext : IEmittingChangeContext
     IObjectBase IChangeContext.Adapt(object obj) => _crdtConfig.ObjectTypeListBuilder.Adapt(obj);
 
     /// <summary>changes emitted so far that replay has not applied yet, oldest first</summary>
-    private readonly Queue<EmittedChange> _emitted = [];
+    private readonly List<EmittedChange> _emitted = [];
+
+    /// <summary>index in <see cref="_emitted"/> of the next change replay takes</summary>
+    private int _nextEmitted;
 
     /// <summary>
     /// How many emits lie between the authored change and the change applying now: 0 for the authored change itself.
@@ -62,8 +65,30 @@ internal class ChangeContext : IEmittingChangeContext
     public void Emit(IChange change)
     {
         ArgumentNullException.ThrowIfNull(change);
-        _emitted.Enqueue(new EmittedChange(change, ApplyingDepth + 1));
+        // The delete cascade is as deep as the tree it deletes, and it ends on its own: an entity is deleted once.
+        // It doesn't count towards the depth cap, which is there for an app's change that emits without end.
+        var depth = change is RemoveReferenceChange ? ApplyingDepth : ApplyingDepth + 1;
+        _emitted.Add(new EmittedChange(change, depth));
     }
 
-    internal bool TryTakeEmitted(out EmittedChange emitted) => _emitted.TryDequeue(out emitted);
+    /// <summary>a position in the queue, for <see cref="DiscardEmittedSince"/></summary>
+    internal int EmittedMark => _emitted.Count;
+
+    /// <summary>drops what was emitted after <paramref name="mark"/> was read, by a change replay then rejected</summary>
+    internal void DiscardEmittedSince(int mark) => _emitted.RemoveRange(mark, _emitted.Count - mark);
+
+    internal bool TryTakeEmitted(out EmittedChange emitted)
+    {
+        if (_nextEmitted < _emitted.Count)
+        {
+            emitted = _emitted[_nextEmitted++];
+            return true;
+        }
+
+        // only an empty queue is compacted, so a mark stays valid while the change it was read for applies
+        _emitted.Clear();
+        _nextEmitted = 0;
+        emitted = default;
+        return false;
+    }
 }

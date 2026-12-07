@@ -184,6 +184,20 @@ public class EmittedChangeTests : DataModelTestBase
         await this.AssertMatchesRegeneration();
     }
 
+    [Fact]
+    public async Task ReplayingAChangeThatProducesTheWrongTypeDropsWhatItEmitted()
+    {
+        //a deleted word can be revived, which is the only way a change gets to produce an entity for an id in use
+        await WriteNextChange(DeleteWord(_b));
+
+        await Sync(new CascadeChange(_a, "edited",
+            [Step.EmitThenCreateTag(_b, Step.Append(_a, ", leaked")), Step.Append(_a, ", kept")]));
+
+        (await Note(_a)).Should().Be("edited, kept", "the rejected change is ignored together with what it emitted");
+        (await DataModel.GetLatest<Word>(_b))!.DeletedAt.Should().NotBeNull();
+        await this.AssertMatchesRegeneration();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -38,15 +38,16 @@ internal record StoredModelVersions(int Version, StoredModelVersion[] Versions, 
 }
 
 /// <summary>
-/// What identifies a reaction for the check that a reaction can't change without a new model version: its name, and
-/// where it runs among the reactions of its entity type. Its code can't be compared, so changing what a reaction does
-/// without a new model version goes unnoticed, as it does for a change type.
+/// What identifies a reaction for the check that a reaction can't change without a new model version: its name, the
+/// entity type it runs for, and where it runs among the reactions of that type. Its code can't be compared, so
+/// changing what a reaction does without a new model version goes unnoticed, as it does for a change type.
 /// </summary>
-internal record StoredReaction(string Name, int Order)
+/// <param name="EntityType">the name of the class or interface the reaction is registered for, without its namespace</param>
+internal record StoredReaction(string Name, int Order, string? EntityType = null)
 {
     public static StoredReaction[] From(IReadOnlyList<RegisteredReaction> reactions)
     {
-        return [.. reactions.Select(r => new StoredReaction(r.Name, r.Order)).OrderBy(r => r.Name, StringComparer.Ordinal)];
+        return [.. reactions.Select(r => new StoredReaction(r.Name, r.Order, r.EntityType.Name)).OrderBy(r => r.Name, StringComparer.Ordinal)];
     }
 }
 

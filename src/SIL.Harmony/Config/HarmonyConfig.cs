@@ -41,7 +41,8 @@ public class HarmonyConfig
     /// How long a chain of dynamic changes may get: a change emitted by an authored change is 1 deep, a change that one
     /// emits is 2 deep, and so on. It stops a change that keeps emitting from hanging replay. A commit authored on this
     /// client whose cascade goes deeper is rejected; a commit already in history is replayed with the changes past the
-    /// cap dropped, and an error is logged. Every client has to drop the same changes, so changing this after release
+    /// cap dropped, and an error is logged. The delete cascade doesn't count: a delete travels as deep as the tree it
+    /// deletes, and ends on its own. Every client has to drop the same changes, so changing this after release
     /// needs a new model version, like any other change to how history applies.
     /// </summary>
     public int MaxCascadeDepth

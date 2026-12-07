@@ -162,11 +162,14 @@ internal class SnapshotWorker : ISnapshotView
             return; // an id belongs to one type, so replay ignores a change of another type on it
         }
 
+        var emittedBefore = changeContext.EmittedMark;
         var entity = await ApplyChange(change, prevSnapshot, changeContext);
         if (entity is null) return;
         if (prevSnapshot is not null && !ProducedTypeMatches(entity, prevSnapshot))
         {
             if (_replayPolicy.IsStrict(commit.Id)) ThrowEntityTypeMismatch(change, prevSnapshot, entity, commit);
+            // the change is ignored, and what it emitted while it ran goes with it
+            changeContext.DiscardEmittedSince(emittedBefore);
             return;
         }
 

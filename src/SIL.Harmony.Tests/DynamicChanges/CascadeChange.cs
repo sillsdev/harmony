@@ -16,6 +16,8 @@ public enum StepKind
     /// <summary>a change for a <see cref="Definition"/>, which is the wrong type when the target is a word</summary>
     SetDefinitionPartOfSpeech,
     Throw,
+    /// <summary>emits <see cref="Step.Then"/>, then produces a <see cref="Tag"/>, which is the wrong type when the target is a word</summary>
+    EmitThenCreateTag,
     /// <summary>emits itself forever</summary>
     Loop,
 }
@@ -31,6 +33,7 @@ public record Step(StepKind Kind, Guid Target, string Text = "", Step[]? Then = 
     public static Step Delete(Guid target) => new(StepKind.DeleteWord, target);
     public static Step WrongType(Guid target) => new(StepKind.SetDefinitionPartOfSpeech, target, "noun");
     public static Step Throw(Guid target) => new(StepKind.Throw, target);
+    public static Step EmitThenCreateTag(Guid target, params Step[] then) => new(StepKind.EmitThenCreateTag, target, "", then);
     public static Step Loop(Guid target) => new(StepKind.Loop, target);
 
     public IChange ToChange() => Kind switch
@@ -40,6 +43,7 @@ public record Step(StepKind Kind, Guid Target, string Text = "", Step[]? Then = 
         StepKind.DeleteWord => new DeleteChange<Word>(Target),
         StepKind.SetDefinitionPartOfSpeech => new SetDefinitionPartOfSpeechChange(Target, Text),
         StepKind.Throw => new ThrowingChange(Target),
+        StepKind.EmitThenCreateTag => new EmitThenCreateTagChange(Target, Then ?? []),
         StepKind.Loop => new LoopChange(Target),
         _ => throw new ArgumentOutOfRangeException(nameof(Kind)),
     };
@@ -79,6 +83,29 @@ public class ThrowingChange(Guid entityId) : EditChange<Word>(entityId)
 }
 
 /// <summary>appends a dot to the word's note and emits itself again</summary>
+/// <summary>declares no entity type, so replay can only reject it once it has run and emitted</summary>
+public class EmitThenCreateTagChange(Guid entityId, Step[] then) : IChange
+{
+    public Guid EntityId { get; set; } = entityId;
+    public Type? EntityType => null;
+
+    public ValueTask ApplyChange(IObjectBase entity, IChangeContext context) => ValueTask.CompletedTask;
+
+    public ValueTask<IObjectBase> NewEntity(Commit commit, IChangeContext context)
+    {
+        foreach (var step in then)
+        {
+            context.Emit(step.ToChange());
+        }
+
+        return ValueTask.FromResult<IObjectBase>(new Tag { Id = EntityId, Text = "a tag" });
+    }
+
+    public bool SupportsApplyChange() => false;
+
+    public bool SupportsNewEntity() => true;
+}
+
 public class LoopChange(Guid entityId) : EditChange<Word>(entityId)
 {
     public override ValueTask ApplyChange(Word entity, IChangeContext context)

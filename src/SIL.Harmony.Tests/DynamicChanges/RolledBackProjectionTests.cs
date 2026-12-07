@@ -51,6 +51,9 @@ public class RolledBackProjectionTests : DataModelTestBase
     private async Task<Word?> ProjectedWord(Guid id) =>
         await DbContext.Set<Word>().AsNoTracking().SingleOrDefaultAsync(w => w.Id == id, TestContext.Current.CancellationToken);
 
+    private async Task<Definition?> ProjectedDefinition(Guid id) =>
+        await DbContext.Set<Definition>().AsNoTracking().SingleOrDefaultAsync(d => d.Id == id, TestContext.Current.CancellationToken);
+
     /// <summary>a move of the note that sorts before every other move, and arrives after them</summary>
     private Task LateMoveToB() => AddCommitsViaSync([CommitAt(_noteSet.DateTime.AddHours(1), new MoveNoteChange(_a, _b))]);
 
@@ -79,6 +82,29 @@ public class RolledBackProjectionTests : DataModelTestBase
 
         (await DataModel.GetLatest<Word>(created)).Should().BeNull();
         (await ProjectedWord(created)).Should().BeNull();
+        await this.AssertMatchesRegeneration();
+    }
+
+    [Fact]
+    public async Task ARowTheDatabaseDeletesWithItsParentIsPutBack()
+    {
+        var created = Guid.NewGuid();
+        var definition = Guid.NewGuid();
+        var example = Guid.NewGuid();
+        await WriteNextChange(NewDefinition(_c, "a definition", "noun", definitionId: definition));
+        await WriteNextChange(NewExampleChange.FromString(definition, "an example", example));
+        _noteSet = await WriteNextChange(SetWordNote(_a, "another note"));
+        //the definition moves to a word this change creates, and its row follows: removing that word's row
+        //makes the database delete the definition's row with it (ON DELETE CASCADE)
+        await WriteNextChange(new MoveNoteChange(_a, created, createTarget: true, adoptDefinitionId: definition));
+        (await ProjectedDefinition(definition))!.WordId.Should().Be(created);
+
+        await LateMoveToB();
+
+        (await ProjectedWord(created)).Should().BeNull();
+        (await ProjectedDefinition(definition))!.WordId.Should().Be(_c);
+        (await DbContext.Set<Example>().AsNoTracking().SingleOrDefaultAsync(e => e.Id == example, TestContext.Current.CancellationToken))
+            .Should().NotBeNull("the sample has no foreign key from an example to its definition, so nothing deleted it");
         await this.AssertMatchesRegeneration();
     }
 

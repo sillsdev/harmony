@@ -111,6 +111,9 @@ internal class ModelVersionService(
             .. current.Join(stored, c => c.Name, s => s.Name, (c, s) => (Current: c, Stored: s))
                 .Where(pair => pair.Current.Order != pair.Stored.Order)
                 .Select(pair => $"moved {pair.Current.Name} from order {pair.Stored.Order} to {pair.Current.Order}"),
+            .. current.Join(stored, c => c.Name, s => s.Name, (c, s) => (Current: c, Stored: s))
+                .Where(pair => pair.Current.EntityType != pair.Stored.EntityType)
+                .Select(pair => $"moved {pair.Current.Name} from entity type {pair.Stored.EntityType} to {pair.Current.EntityType}"),
         ];
         throw new InvalidOperationException(
             $"The reactions on {nameof(HarmonyConfig)}.{nameof(HarmonyConfig.Reactions)} changed without a new model version " +

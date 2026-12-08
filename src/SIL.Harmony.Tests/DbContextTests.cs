@@ -13,7 +13,8 @@ public class DbContextTests : DataModelTestBase
         await Verify(DbContext.Model.ToDebugString(MetadataDebugStringOptions.LongDefault));
     }
 
-    // Pinned to the SQL EFCore.ComplexIndexes created, so databases made before EF Core 11 need no migration.
+    // Pinned to the SQL EFCore.ComplexIndexes created, so existing databases keep their schema; apps using
+    // migrations still need an empty migration to refresh their model snapshot.
     [Fact]
     public async Task EnsureCreatedCreatesTheComplexIndexes()
     {

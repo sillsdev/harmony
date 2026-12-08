@@ -11,7 +11,8 @@ public static class TestChanges
         services.Configure<HarmonyConfig>(config =>
             config.ModelVersionBuilder.AddNext("Dynamic change tests", v => v
                 .Change<CascadeChange>()
-                .Change<MoveNoteChange>()));
+                .Change<MoveNoteChange>()
+                .Change<MoveDefinitionChange>()));
     }
 
     /// <summary>appends a version after whatever the sample has, so a test doesn't break when the sample gains one</summary>

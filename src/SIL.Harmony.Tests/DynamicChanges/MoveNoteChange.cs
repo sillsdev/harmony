@@ -29,12 +29,14 @@ public class MoveNoteChange(Guid entityId, Guid toWordId, bool createTarget = fa
 }
 
 /// <summary>moves a definition to another word, which no change of the sample does</summary>
-public class MoveDefinitionChange(Guid entityId, Guid wordId) : EditChange<Definition>(entityId)
+public class MoveDefinitionChange(Guid entityId, Guid wordId) : EditChange<Definition>(entityId), ISelfNamedType<MoveDefinitionChange>
 {
+    public Guid WordId { get; } = wordId;
+
     public override ValueTask ApplyChange(Definition entity, IChangeContext context)
     {
         //WordId is init-only because the sample never moves a definition
-        typeof(Definition).GetProperty(nameof(Definition.WordId))!.SetValue(entity, wordId);
+        typeof(Definition).GetProperty(nameof(Definition.WordId))!.SetValue(entity, WordId);
         return ValueTask.CompletedTask;
     }
 }

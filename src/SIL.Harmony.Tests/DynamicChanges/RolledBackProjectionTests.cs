@@ -86,7 +86,7 @@ public class RolledBackProjectionTests : DataModelTestBase
     }
 
     [Fact]
-    public async Task ARowTheDatabaseDeletesWithItsParentIsPutBack()
+    public async Task ARowUnderAParentTheReplayNoLongerCreatesKeepsItsChildren()
     {
         var created = Guid.NewGuid();
         var definition = Guid.NewGuid();
@@ -94,8 +94,8 @@ public class RolledBackProjectionTests : DataModelTestBase
         await WriteNextChange(NewDefinition(_c, "a definition", "noun", definitionId: definition));
         await WriteNextChange(NewExampleChange.FromString(definition, "an example", example));
         _noteSet = await WriteNextChange(SetWordNote(_a, "another note"));
-        //the definition moves to a word this change creates, and its row follows: removing that word's row
-        //makes the database delete the definition's row with it (ON DELETE CASCADE)
+        //the definition moves to a word this change creates, and its row follows. The replay then removes that word's
+        //row, which would take the definition's row and the example's with it (ON DELETE CASCADE)
         await WriteNextChange(new MoveNoteChange(_a, created, createTarget: true, adoptDefinitionId: definition));
         (await ProjectedDefinition(definition))!.WordId.Should().Be(created);
 
@@ -104,7 +104,7 @@ public class RolledBackProjectionTests : DataModelTestBase
         (await ProjectedWord(created)).Should().BeNull();
         (await ProjectedDefinition(definition))!.WordId.Should().Be(_c);
         (await DbContext.Set<Example>().AsNoTracking().SingleOrDefaultAsync(e => e.Id == example, TestContext.Current.CancellationToken))
-            .Should().NotBeNull("the sample has no foreign key from an example to its definition, so nothing deleted it");
+            .Should().NotBeNull("the replay never touched the example, so nothing would write its row again");
         await this.AssertMatchesRegeneration();
     }
 

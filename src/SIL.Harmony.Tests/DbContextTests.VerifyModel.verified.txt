@@ -160,15 +160,17 @@
   EntityType: Example
     Properties: 
       Id (Guid) Required PK AfterSave:Throw ValueGenerated.OnAdd
-      DefinitionId (Guid) Required
+      DefinitionId (Guid) Required FK Index
       DeletedAt (DateTimeOffset?)
       SnapshotId (no field, Guid?) Shadow FK Index
       YTextBlob (no field, string) Required
     Keys: 
       Id PK
     Foreign keys: 
+      Example {'DefinitionId'} -> Definition {'Id'} Required Cascade
       Example {'SnapshotId'} -> ObjectSnapshot {'Id'} Unique SetNull
     Indexes: 
+      DefinitionId
       SnapshotId Unique
     Annotations: 
       Relational:FunctionName: 

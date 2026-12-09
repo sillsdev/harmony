@@ -91,9 +91,11 @@ public class ProjectedEntityInterceptorTests
         var c = Guid.NewGuid();
         var first = await fixture.WriteNextChange(new NewWordChange(a, "a"));
         await fixture.WriteNextChange(new NewWordChange(b, "b"));
+        var callsBefore = interceptor.Invocations.Count;
 
         await fixture.WriteChangeBefore(first, new NewWordChange(c, "c"));
 
+        interceptor.Invocations.Should().HaveCount(callsBefore + 1);
         interceptor.FullRebuilds[^1].Should().BeTrue();
         interceptor.Invocations[^1].Select(change => change.Id).Should().BeEquivalentTo([a, b, c]);
     }
@@ -106,9 +108,11 @@ public class ProjectedEntityInterceptorTests
         var id = Guid.NewGuid();
         await fixture.WriteNextChange(new NewWordChange(id, "a"));
         await fixture.WriteNextChange(new SetWordTextChange(id, "b"));
+        var callsBefore = interceptor.Invocations.Count;
 
         await fixture.DataModel.RegenerateSnapshots();
 
+        interceptor.Invocations.Should().HaveCount(callsBefore + 1);
         interceptor.FullRebuilds[^1].Should().BeTrue();
         interceptor.Invocations[^1].Should().BeEquivalentTo([(id, ProjectedChangeKind.Upsert, "b")]);
     }

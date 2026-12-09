@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using SIL.Harmony.Changes;
 using SIL.Harmony.Config;
 using SIL.Harmony.Entities;
+using SIL.Harmony.Tests.DynamicChanges;
 
 namespace SIL.Harmony.Tests;
 
@@ -57,7 +58,7 @@ public class PersistExtraDataTests
             services.Configure<HarmonyConfig>(config =>
             {
                 config.ObjectTypeListBuilder.DefaultAdapter().Add<ExtraDataModel>();
-                config.ModelVersionBuilder.Add(1, "Extra data", v => v.Change<CreateExtraDataModelChange>());
+                config.ModelVersionBuilder.AddNext("Extra data", v => v.Change<CreateExtraDataModelChange>());
                 config.BeforeSaveObject = (obj, snapshot) =>
                 {
                     if (obj is ExtraDataModel extraDataModel)

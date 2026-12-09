@@ -22,13 +22,32 @@ public record ModelVersionReconcileResult(
 /// The model versions that were applied to the snapshots of a database, stored in the local state.
 /// Names aren't stored, so renaming a version doesn't count as a modification.
 /// </summary>
-internal record StoredModelVersions(int Version, StoredModelVersion[] Versions)
+/// <param name="Reactions">
+/// The reactions the app had registered when <paramref name="Version"/> was applied, ordered by name. Null in a
+/// database last written before reactions existed, which is the same as none.
+/// </param>
+internal record StoredModelVersions(int Version, StoredModelVersion[] Versions, StoredReaction[]? Reactions = null)
 {
     public const string LocalStateKey = "harmony:modelVersions";
-    public static StoredModelVersions From(IReadOnlyList<ModelVersion> versions)
+    public static StoredModelVersions From(IReadOnlyList<ModelVersion> versions, IReadOnlyList<RegisteredReaction> reactions)
     {
         return new StoredModelVersions(versions[^1].Number,
-            versions.Select(v => new StoredModelVersion(v.Major, v.Changes.ToArray())).ToArray());
+            versions.Select(v => new StoredModelVersion(v.Major, v.Changes.ToArray())).ToArray(),
+            StoredReaction.From(reactions));
+    }
+}
+
+/// <summary>
+/// What identifies a reaction for the check that a reaction can't change without a new model version: its name, the
+/// entity type it runs for, and where it runs among the reactions of that type. Its code can't be compared, so
+/// changing what a reaction does without a new model version goes unnoticed, as it does for a change type.
+/// </summary>
+/// <param name="EntityType">the name of the class or interface the reaction is registered for, without its namespace</param>
+internal record StoredReaction(string Name, int Order, string? EntityType = null)
+{
+    public static StoredReaction[] From(IReadOnlyList<RegisteredReaction> reactions)
+    {
+        return [.. reactions.Select(r => new StoredReaction(r.Name, r.Order, r.EntityType.Name)).OrderBy(r => r.Name, StringComparer.Ordinal)];
     }
 }
 

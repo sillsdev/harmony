@@ -38,8 +38,17 @@ internal class ModelVersionService(
         if (stored is not null)
         {
             EnsureAppliedVersionsUnchanged(stored, current);
-            if (storedVersion == currentVersion)
-                return new ModelVersionReconcileResult(storedVersion, currentVersion, false, null);
+        }
+
+        if (storedVersion == currentVersion)
+        {
+            //no stored version and no commits is a new database, where whatever the app registers is the starting point
+            if (stored is not null || await repo.CurrentCommits().AnyAsync())
+            {
+                EnsureReactionsUnchanged(stored?.Reactions ?? [], currentVersion);
+            }
+
+            if (stored is not null) return new ModelVersionReconcileResult(storedVersion, currentVersion, false, null);
         }
 
         var fullRegeneration = false;
@@ -67,7 +76,7 @@ internal class ModelVersionService(
                 storedVersion, currentVersion, oldestInvalidated.Id, fullRegeneration);
         }
 
-        await repo.SetLocalState(StoredModelVersions.LocalStateKey, StoredModelVersions.From(current));
+        await repo.SetLocalState(StoredModelVersions.LocalStateKey, StoredModelVersions.From(current, Config.Reactions.Reactions));
         await transaction.CommitAsync();
         return new ModelVersionReconcileResult(storedVersion, currentVersion, fullRegeneration, oldestInvalidated);
     }
@@ -82,6 +91,34 @@ internal class ModelVersionService(
                 $"Model version {current[i].Number} ({current[i].Name}) was modified after it was applied to this database. " +
                 "Released model versions must not change, add a new version instead.");
         }
+    }
+
+    /// <summary>
+    /// A reaction is part of how history replays, so the snapshots in this database were derived with the reactions
+    /// registered when its model version was applied. A different set with the same model version means they are now
+    /// stale and nothing says which commits to replay. Only a new model version can say that, by listing change types.
+    /// </summary>
+    private void EnsureReactionsUnchanged(StoredReaction[] stored, int version)
+    {
+        var current = StoredReaction.From(Config.Reactions.Reactions);
+        if (stored.SequenceEqual(current)) return;
+        var storedNames = stored.Select(r => r.Name).ToHashSet();
+        var currentNames = current.Select(r => r.Name).ToHashSet();
+        string[] differences =
+        [
+            .. current.Where(r => !storedNames.Contains(r.Name)).Select(r => $"added {r.Name}"),
+            .. stored.Where(r => !currentNames.Contains(r.Name)).Select(r => $"removed {r.Name}"),
+            .. current.Join(stored, c => c.Name, s => s.Name, (c, s) => (Current: c, Stored: s))
+                .Where(pair => pair.Current.Order != pair.Stored.Order)
+                .Select(pair => $"moved {pair.Current.Name} from order {pair.Stored.Order} to {pair.Current.Order}"),
+            .. current.Join(stored, c => c.Name, s => s.Name, (c, s) => (Current: c, Stored: s))
+                .Where(pair => pair.Current.EntityType != pair.Stored.EntityType)
+                .Select(pair => $"moved {pair.Current.Name} from entity type {pair.Stored.EntityType} to {pair.Current.EntityType}"),
+        ];
+        throw new InvalidOperationException(
+            $"The reactions on {nameof(HarmonyConfig)}.{nameof(HarmonyConfig.Reactions)} changed without a new model version " +
+            $"({string.Join(", ", differences)}), this database is still at model version {version}. " +
+            "A reaction changes how history replays: add a model version that lists the change types whose replay it affects.");
     }
 
     /// <summary>the versions after <paramref name="storedVersion"/>, versions are numbered from 0</summary>

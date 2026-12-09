@@ -23,6 +23,11 @@ internal class SnapshotWorker : ISnapshotView
     private readonly Dictionary<Guid, ObjectSnapshot> _latestSnapshots = [];
     /// <summary>superseded snapshots the policy says must still be persisted</summary>
     private readonly List<ObjectSnapshot> _keptSupersededSnapshots = [];
+    /// <summary>
+    /// Snapshots of the cascade being applied: one authored change and the dynamic changes it caused. They move into
+    /// <see cref="_latestSnapshots"/> when the cascade finishes and are dropped when it is skipped.
+    /// </summary>
+    private readonly Dictionary<Guid, ObjectSnapshot> _staged = [];
 
     /// <param name="baseline">the snapshots the commits are applied on top of</param>
     /// <param name="policy">which commits throw <see cref="CommitValidationException"/> when a change targets an
@@ -68,39 +73,142 @@ internal class SnapshotWorker : ISnapshotView
         {
             foreach (var commitChange in commit.ChangeEntities.OrderBy(c => c.Index))
             {
-                var prevSnapshot = await GetAsync(commitChange.EntityId);
-                var changeContext = new ChangeContext(commit, this, _crdtConfig);
-                if (prevSnapshot is not null && !DeclaredTypeMatches(commitChange.Change, prevSnapshot))
-                {
-                    if (_replayPolicy.IsStrict(commit.Id)) ThrowEntityTypeMismatch(commitChange.Change, prevSnapshot, commit);
-                    continue; // an id belongs to one type, so replay ignores a change of another type on it
-                }
-
-                IObjectBase? entity;
                 try
                 {
-                    entity = await ApplyChange(commitChange.Change, prevSnapshot, changeContext);
+                    await ApplyCascade(commitChange.Change, commit);
                 }
                 catch (Exception e) when (commitChange.AuthoredModelVersion > _crdtConfig.CurrentModelVersion)
                 {
                     LogSkippedFutureChange(commitChange, commit, e);
+                    _staged.Clear();
                     continue;
                 }
 
-                if (entity is null) continue;
-                if (prevSnapshot is not null && !ProducedTypeMatches(entity, prevSnapshot))
-                {
-                    if (_replayPolicy.IsStrict(commit.Id)) ThrowEntityTypeMismatch(commitChange.Change, prevSnapshot, entity, commit);
-                    continue;
-                }
-
-                if (prevSnapshot is { EntityIsDeleted: false } && entity.DeletedAt.HasValue)
-                {
-                    await MarkDeleted(entity.Id, changeContext);
-                }
-
-                await RecordEntitySnapshot(entity, prevSnapshot, changeContext);
+                PromoteStaged();
             }
+        }
+    }
+
+    /// <summary>
+    /// Applies an authored change and then every dynamic change it causes, first in first out: a dynamic change that
+    /// emits joins the back of the same queue. The whole cascade runs before the next authored change of the commit.
+    /// Its snapshots are staged, so a cascade that throws part way leaves nothing behind.
+    /// </summary>
+    private async ValueTask ApplyCascade(IChange authoredChange, Commit commit)
+    {
+        var changeContext = new ChangeContext(commit, this, _crdtConfig);
+        await ApplyAndStage(authoredChange, changeContext, isDynamic: false);
+        var loggedTooDeep = false;
+        while (changeContext.TryTakeEmitted(out var emitted))
+        {
+            if (emitted.Depth > _crdtConfig.MaxCascadeDepth)
+            {
+                // The caller of a commit being authored can still fix the change that emits without end. A commit in
+                // shared history has to replay, and the same way on every client, so the changes past the cap are dropped.
+                if (_replayPolicy.IsStrict(commit.Id)) ThrowCascadeTooDeep(authoredChange, emitted.Change, commit);
+                if (!loggedTooDeep) LogCascadeTooDeep(authoredChange, emitted.Change, commit);
+                loggedTooDeep = true;
+                continue;
+            }
+
+            changeContext.ApplyingDepth = emitted.Depth;
+            await ApplyAndStage(emitted.Change, changeContext, isDynamic: true);
+        }
+    }
+
+    private void ThrowCascadeTooDeep(IChange authoredChange, IChange emittedChange, Commit commit)
+    {
+        throw new CommitValidationException(
+            $"{authoredChange.GetType().Name} on entity {authoredChange.EntityId} started a chain of dynamic changes deeper than " +
+            $"{nameof(HarmonyConfig)}.{nameof(HarmonyConfig.MaxCascadeDepth)} ({_crdtConfig.MaxCascadeDepth}), reaching " +
+            $"{emittedChange.GetType().Name} on entity {emittedChange.EntityId}. A change or reaction is probably emitting without end. CommitId: {commit.Id}");
+    }
+
+    private void LogCascadeTooDeep(IChange authoredChange, IChange emittedChange, Commit commit)
+    {
+        _logger.LogError(
+            "Dropped dynamic changes of commit {CommitId}: {AuthoredChangeType} on entity {AuthoredEntityId} started a chain deeper than MaxCascadeDepth ({MaxCascadeDepth}), reaching {EmittedChangeType} on entity {EmittedEntityId}",
+            commit.Id, authoredChange.GetType().Name, authoredChange.EntityId, _crdtConfig.MaxCascadeDepth,
+            emittedChange.GetType().Name, emittedChange.EntityId);
+    }
+
+    private void LogSkippedEditOfMissingEntity(IChange change, Commit commit)
+    {
+        _logger.LogWarning(
+            "Skipped change {ChangeType} of commit {CommitId}: entity {EntityId} never existed and the change can't create it",
+            change.GetType().Name, commit.Id, change.EntityId);
+    }
+
+    private async ValueTask ApplyAndStage(IChange change, ChangeContext changeContext, bool isDynamic)
+    {
+        var commit = changeContext.Commit;
+        var prevSnapshot = await GetAsync(change.EntityId);
+        if (prevSnapshot is null && !change.SupportsNewEntity() && change is not OpaqueChange)
+        {
+            // A dynamic edit of an entity that never existed is skipped, so a change that emits to every id it finds,
+            // some of them pointing at nothing, doesn't fail its commit.
+            if (isDynamic) return;
+            // An authored one throws below unless the app chose to skip it in commits that are already in history.
+            if (_crdtConfig.MissingEntityHandling == MissingEntityHandling.Skip && !_replayPolicy.IsStrict(commit.Id))
+            {
+                LogSkippedEditOfMissingEntity(change, commit);
+                return;
+            }
+        }
+
+        if (prevSnapshot is not null && !DeclaredTypeMatches(change, prevSnapshot))
+        {
+            if (_replayPolicy.IsStrict(commit.Id)) ThrowEntityTypeMismatch(change, prevSnapshot, commit);
+            return; // an id belongs to one type, so replay ignores a change of another type on it
+        }
+
+        var emittedBefore = changeContext.EmittedMark;
+        var entity = await ApplyChange(change, prevSnapshot, changeContext);
+        if (entity is null) return;
+        if (prevSnapshot is not null && !ProducedTypeMatches(entity, prevSnapshot))
+        {
+            if (_replayPolicy.IsStrict(commit.Id)) ThrowEntityTypeMismatch(change, prevSnapshot, entity, commit);
+            // the change is ignored, and what it emitted while it ran goes with it
+            changeContext.DiscardEmittedSince(emittedBefore);
+            return;
+        }
+
+        await StageSnapshot(entity, prevSnapshot, changeContext);
+        await RunReactions(prevSnapshot, entity, changeContext);
+    }
+
+    /// <summary>
+    /// Runs the reactions to an entity's new state, which emit into the cascade's queue behind whatever the change
+    /// itself emitted. Harmony's own reaction, the delete cascade, goes first, then the app's in their registered order.
+    /// </summary>
+    private async ValueTask RunReactions(ObjectSnapshot? prevSnapshot, IObjectBase entity, ChangeContext context)
+    {
+        if (prevSnapshot is { EntityIsDeleted: false } && entity.DeletedAt.HasValue)
+        {
+            await EmitReferenceRemovals(entity.Id, context);
+        }
+
+        foreach (var reaction in _crdtConfig.Reactions.For(entity.DbObject.GetType()))
+        {
+            await reaction.Invoke(prevSnapshot?.Entity.DbObject, entity.DbObject, context);
+        }
+    }
+
+    /// <summary>
+    /// The delete cascade: a live entity was just deleted, so every entity referencing it is told to drop the
+    /// reference. An entity that was created deleted never had referrers to tell. A referrer that deletes itself in
+    /// response sets off the same reaction, which is how a delete travels down a tree.
+    /// </summary>
+    private async ValueTask EmitReferenceRemovals(Guid deletedEntityId, ChangeContext context)
+    {
+        // Including deleted shouldn't be necessary, because change objects are responsible for not adding references to deleted entities.
+        // But maybe it's a good fallback.
+        var referrers = ChangeContext.OrderedByEntityId(((ISnapshotView)this).WhereReferences(deletedEntityId, includeDeleted: true));
+        await foreach (var referrer in referrers)
+        {
+            // an entity that references itself keeps that reference when deleted, as it always has
+            if (referrer.EntityId == deletedEntityId) continue;
+            context.Emit(new RemoveReferenceChange(referrer.EntityId, deletedEntityId));
         }
     }
 
@@ -189,36 +297,8 @@ internal class SnapshotWorker : ISnapshotView
             $"An entity id belongs to one type. CommitId: {commit.Id}");
     }
 
-    /// <summary>
-    /// responsible for removing references to the deleted entity from other entities
-    /// </summary>
-    private async ValueTask MarkDeleted(Guid deletedEntityId, ChangeContext context)
-    {
-        // Including deleted shouldn't be necessary, because change objects are responsible for not adding references to deleted entities.
-        // But maybe it's a good fallback.
-        var toRemoveRefFrom = await ((ISnapshotView)this).WhereReferences(deletedEntityId, includeDeleted: true)
-            .ToArrayAsync();
-
-        var commit = context.Commit;
-        foreach (var snapshot in toRemoveRefFrom)
-        {
-            var updatedEntry = snapshot.Entity.Copy();
-            var wasDeleted = updatedEntry.DeletedAt.HasValue;
-
-            updatedEntry.RemoveReference(deletedEntityId, commit);
-            var deletedByRemoveRef = !wasDeleted && updatedEntry.DeletedAt.HasValue;
-
-            await RecordEntitySnapshot(updatedEntry, snapshot, context);
-
-            //we need to do this after we add the snapshot above otherwise we might get stuck in a loop of deletions
-            if (deletedByRemoveRef)
-            {
-                await MarkDeleted(updatedEntry.Id, context);
-            }
-        }
-    }
-
-    private async Task RecordEntitySnapshot(IObjectBase entity, ObjectSnapshot? prevSnapshot, ChangeContext context)
+    /// <summary>Records the entity's new state in <see cref="_staged"/>, where the rest of the cascade reads it.</summary>
+    private async Task StageSnapshot(IObjectBase entity, ObjectSnapshot? prevSnapshot, ChangeContext context)
     {
         //when both snapshots are for the same commit we don't want to keep the previous, therefore the new snapshot should be root
         var isRoot = prevSnapshot is null || (prevSnapshot.IsRoot && prevSnapshot.CommitId == context.Commit.Id);
@@ -226,16 +306,32 @@ internal class SnapshotWorker : ISnapshotView
 
         await _crdtConfig.BeforeSaveObject.Invoke(entity.DbObject, newSnapshot);
 
-        if (_latestSnapshots.TryGetValue(newSnapshot.EntityId, out var superseded) && _checkpointPolicy.Supersede(superseded, by: newSnapshot))
+        _staged[newSnapshot.EntityId] = newSnapshot;
+    }
+
+    /// <summary>The cascade finished, so its snapshots become each entity's newest.</summary>
+    private void PromoteStaged()
+    {
+        foreach (var newSnapshot in _staged.Values)
         {
-            _keptSupersededSnapshots.Add(superseded);
+            if (_latestSnapshots.TryGetValue(newSnapshot.EntityId, out var superseded) && _checkpointPolicy.Supersede(superseded, by: newSnapshot))
+            {
+                _keptSupersededSnapshots.Add(superseded);
+            }
+
+            _latestSnapshots[newSnapshot.EntityId] = newSnapshot;
         }
 
-        _latestSnapshots[newSnapshot.EntityId] = newSnapshot;
+        _staged.Clear();
     }
 
     public async ValueTask<ObjectSnapshot?> GetAsync(Guid entityId)
     {
+        if (_staged.TryGetValue(entityId, out var staged))
+        {
+            return staged;
+        }
+
         if (_latestSnapshots.TryGetValue(entityId, out var latest))
         {
             return latest;
@@ -249,32 +345,48 @@ internal class SnapshotWorker : ISnapshotView
     {
         var predicate = predicateExpression.Compile();
 
-        // this run's snapshots first, so we don't return an out of date copy of an entity we've already updated
+        // newest first: the cascade in progress, then this run's snapshots, then the baseline,
+        // so we don't return an out of date copy of an entity we've already updated
+        foreach (var snapshot in _staged.Values.Where(predicate))
+        {
+            yield return snapshot;
+        }
+
         foreach (var snapshot in _latestSnapshots.Values.Where(predicate))
         {
+            if (_staged.ContainsKey(snapshot.EntityId)) continue;
             yield return snapshot;
         }
 
         await foreach (var snapshot in _baseline.Where(predicateExpression, candidates))
         {
-            if (_latestSnapshots.ContainsKey(snapshot.EntityId)) continue;
+            if (IsReplayed(snapshot.EntityId)) continue;
             yield return snapshot;
         }
     }
 
     public async IAsyncEnumerable<ObjectSnapshot> All()
     {
+        foreach (var snapshot in _staged.Values)
+        {
+            yield return snapshot;
+        }
+
         foreach (var snapshot in _latestSnapshots.Values)
         {
+            if (_staged.ContainsKey(snapshot.EntityId)) continue;
             yield return snapshot;
         }
 
         await foreach (var snapshot in _baseline.All())
         {
-            if (_latestSnapshots.ContainsKey(snapshot.EntityId)) continue;
+            if (IsReplayed(snapshot.EntityId)) continue;
             yield return snapshot;
         }
     }
+
+    /// <summary>whether this replay holds a newer snapshot of the entity than the baseline does</summary>
+    private bool IsReplayed(Guid entityId) => _staged.ContainsKey(entityId) || _latestSnapshots.ContainsKey(entityId);
 
     public Task PreloadAsync(IReadOnlyCollection<Guid> entityIds) => _baseline.PreloadAsync(entityIds);
 

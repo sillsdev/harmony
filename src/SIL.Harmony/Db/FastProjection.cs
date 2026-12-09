@@ -17,6 +17,23 @@ namespace SIL.Harmony.Db;
 /// SnapshotId shadow FK, value converters) is derived from the EF model, so no per-entity code is
 /// required.
 /// </summary>
+/// <param name="Snapshot">where the row's values come from</param>
+/// <param name="IsDelete">
+/// Remove the entity's row instead of writing it. Usually the snapshot's <see cref="ObjectSnapshot.EntityIsDeleted"/>;
+/// it differs for an entity a replay no longer creates, whose row goes although its last known snapshot is a live one.
+/// </param>
+internal readonly record struct ProjectedWrite(ObjectSnapshot Snapshot, bool IsDelete);
+
+/// <summary>What a rollback to a checkpoint removed.</summary>
+/// <param name="EntityIds">every entity that lost a snapshot</param>
+/// <param name="RootSnapshots">
+/// by entity id, the first snapshot of each entity created after the checkpoint, which therefore has no snapshot left
+/// </param>
+internal sealed record RolledBackEntities(IReadOnlySet<Guid> EntityIds, IReadOnlyDictionary<Guid, ObjectSnapshot> RootSnapshots)
+{
+    public static readonly RolledBackEntities None = new(new HashSet<Guid>(), new Dictionary<Guid, ObjectSnapshot>());
+}
+
 internal class FastProjection
 {
     private readonly HarmonyConfig _crdtConfig;
@@ -26,10 +43,14 @@ internal class FastProjection
         _crdtConfig = crdtConfig.Value;
     }
 
+    /// <param name="extraWrites">
+    /// rows to write besides those of <paramref name="snapshots"/>, from snapshots that are already saved or gone
+    /// </param>
     public async Task AddSnapshotsRawAsync(
         ICrdtDbContext dbContext,
         IReadOnlyCollection<ObjectSnapshot> snapshots,
-        Func<IReadOnlyCollection<ObjectSnapshot>, ValueTask>? afterProjectedWrite = null)
+        Func<IReadOnlyCollection<ProjectedWrite>, ValueTask>? afterProjectedWrite = null,
+        IReadOnlyCollection<ProjectedWrite>? extraWrites = null)
     {
         // AddSnapshots is normally called inside a caller-managed transaction; reuse it so the raw
         // SQL runs on the same connection/transaction as the snapshot insert. When called outside a
@@ -45,11 +66,15 @@ internal class FastProjection
 
             if (_crdtConfig.EnableProjectedTables)
             {
-                var latest = LatestPerEntity(snapshots);
-                await ProjectAsync(dbContext, latest);
-                if (latest.Count > 0 && afterProjectedWrite is not null)
+                List<ProjectedWrite> writes =
+                [
+                    .. LatestPerEntity(snapshots).Values.Select(s => new ProjectedWrite(s, IsDelete: s.EntityIsDeleted)),
+                    .. extraWrites ?? [],
+                ];
+                await ProjectAsync(dbContext, writes);
+                if (writes.Count > 0 && afterProjectedWrite is not null)
                 {
-                    await afterProjectedWrite(latest.Values);
+                    await afterProjectedWrite(writes);
                 }
             }
 
@@ -92,24 +117,27 @@ internal class FastProjection
 
     private async Task ProjectAsync(
         ICrdtDbContext dbContext,
-        Dictionary<Guid, ObjectSnapshot> latest)
+        List<ProjectedWrite> writes)
     {
+        if (writes.Count == 0) return;
         EnsureSupportedProvider(dbContext.Database.ProviderName);
         var connection = dbContext.Database.GetDbConnection();
         var transaction = dbContext.Database.CurrentTransaction!.GetDbTransaction();
         var sqlHelper = dbContext.Database.GetService<ISqlGenerationHelper>();
 
         // 3. group by projected CLR type and order the types so FK parents are written first
-        var byType = latest.Values
-            .GroupBy(s => s.Entity.DbObject.GetType())
+        var byType = writes
+            .GroupBy(w => w.Snapshot.Entity.DbObject.GetType())
             .ToDictionary(g => g.Key, g => g.ToList());
         var orderedTypes = OrderTypesByDependency(dbContext.Model, byType.Keys);
 
-        // deletes first (like the slow path) so a unique value can be freed and re-inserted within the
+        var reparented = await ReparentRowsOfDeletedParentsAsync(dbContext, connection, transaction, sqlHelper, byType);
+
+        // deletes before upserts (like the slow path) so a unique value can be freed and re-inserted within the
         // same batch; children before parents (reverse dependency order) to satisfy FK constraints.
         for (var i = orderedTypes.Count - 1; i >= 0; i--)
         {
-            var deleted = byType[orderedTypes[i]].Where(s => s.EntityIsDeleted).ToList();
+            var deleted = byType[orderedTypes[i]].Where(w => w.IsDelete).Select(w => w.Snapshot).ToList();
             if (deleted.Count == 0) continue;
             var info = GetTableInfo(dbContext, orderedTypes[i], sqlHelper);
             await DeletePerQueryAsync(connection, transaction, info, deleted);
@@ -118,7 +146,7 @@ internal class FastProjection
         // upserts: parents first
         foreach (var type in orderedTypes)
         {
-            var live = byType[type].Where(s => !s.EntityIsDeleted).ToList();
+            var live = byType[type].Where(w => !w.IsDelete).Select(w => w.Snapshot).ToList();
             if (live.Count == 0) continue;
             var info = GetTableInfo(dbContext, type, sqlHelper);
             // within a single type's batch, order rows so a row referenced by another row's
@@ -126,6 +154,58 @@ internal class FastProjection
             live = OrderRowsBySelfReference(info, live);
             await UpsertPerQueryAsync(connection, transaction, info, live);
         }
+
+        // every parent is written now, so the checks can be immediate again for the rest of the caller's transaction
+        if (reparented) await SetDeferForeignKeysAsync(connection, transaction, false);
+    }
+
+    /// <summary>
+    /// The deletes run before the upserts, so a row that moves away from a parent this batch deletes would still
+    /// point at that parent when its row goes. With ON DELETE CASCADE the database then deletes the row and every row
+    /// below it, and the upserts only bring back the rows that are in this batch. So such a row gets its foreign
+    /// keys written first, which is the only part of it the deletes care about. The rest of the row waits for
+    /// the upserts, because a unique value may only be free once the deletes are done.
+    /// </summary>
+    /// <returns>true when foreign key checks were deferred, because a new parent may not have its row yet</returns>
+    private async Task<bool> ReparentRowsOfDeletedParentsAsync(
+        ICrdtDbContext dbContext,
+        DbConnection connection,
+        DbTransaction transaction,
+        ISqlGenerationHelper sqlHelper,
+        Dictionary<Type, List<ProjectedWrite>> byType)
+    {
+        var typesWithDeletes = byType.Where(pair => pair.Value.Any(w => w.IsDelete)).Select(pair => pair.Key).ToHashSet();
+        if (typesWithDeletes.Count == 0) return false;
+
+        var deferred = false;
+        foreach (var (type, typeWrites) in byType)
+        {
+            var info = GetTableInfo(dbContext, type, sqlHelper);
+            if (info.ReparentSql is null || !info.ParentTypes.Overlaps(typesWithDeletes)) continue;
+            var live = typeWrites.Where(w => !w.IsDelete).Select(w => w.Snapshot).ToList();
+            if (live.Count == 0) continue;
+            if (!deferred)
+            {
+                await SetDeferForeignKeysAsync(connection, transaction, true);
+                deferred = true;
+            }
+
+            await ExecutePerRowAsync(connection, transaction, info.ReparentSql, [info.PrimaryKey, .. info.ForeignKeyColumns], live);
+        }
+
+        return deferred;
+    }
+
+    /// <summary>
+    /// Deferring moves the check of a foreign key to the commit, while ON DELETE actions still run with their
+    /// statement. SQLite also turns it off by itself when the transaction ends.
+    /// </summary>
+    private static async Task SetDeferForeignKeysAsync(DbConnection connection, DbTransaction transaction, bool defer)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = $"PRAGMA defer_foreign_keys = {(defer ? "ON" : "OFF")};";
+        await command.ExecuteNonQueryAsync();
     }
 
     /// <summary>
@@ -165,14 +245,21 @@ internal class FastProjection
         return ordered;
     }
 
-    private static async Task UpsertPerQueryAsync(
+    private static Task UpsertPerQueryAsync(
         DbConnection connection, DbTransaction transaction, ProjectedTableInfo info, List<ObjectSnapshot> rows)
+    {
+        return ExecutePerRowAsync(connection, transaction, info.InsertSql, info.Columns, rows);
+    }
+
+    /// <summary>runs <paramref name="sql"/> once per row, with parameter @p0, @p1... for each of <paramref name="columns"/></summary>
+    private static async Task ExecutePerRowAsync(
+        DbConnection connection, DbTransaction transaction, string sql, IReadOnlyList<ColumnInfo> columns, List<ObjectSnapshot> rows)
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = info.InsertSql;
-        var parameters = new DbParameter[info.Columns.Count];
-        for (var i = 0; i < info.Columns.Count; i++)
+        command.CommandText = sql;
+        var parameters = new DbParameter[columns.Count];
+        for (var i = 0; i < columns.Count; i++)
         {
             var p = command.CreateParameter();
             p.ParameterName = "@p" + i;
@@ -184,30 +271,18 @@ internal class FastProjection
         foreach (var snapshot in rows)
         {
             var dbObject = snapshot.Entity.DbObject;
-            for (var i = 0; i < info.Columns.Count; i++)
+            for (var i = 0; i < columns.Count; i++)
             {
-                parameters[i].Value = ToParameterValue(GetProviderValue(info.Columns[i], snapshot, dbObject));
+                parameters[i].Value = ToParameterValue(GetProviderValue(columns[i], snapshot, dbObject));
             }
             await command.ExecuteNonQueryAsync();
         }
     }
 
-    private static async Task DeletePerQueryAsync(
+    private static Task DeletePerQueryAsync(
         DbConnection connection, DbTransaction transaction, ProjectedTableInfo info, List<ObjectSnapshot> rows)
     {
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = info.DeleteSql;
-        var p = command.CreateParameter();
-        p.ParameterName = "@p0";
-        command.Parameters.Add(p);
-        command.Prepare();
-
-        foreach (var snapshot in rows)
-        {
-            p.Value = ToParameterValue(GetProviderValue(info.PrimaryKey, snapshot, snapshot.Entity.DbObject));
-            await command.ExecuteNonQueryAsync();
-        }
+        return ExecutePerRowAsync(connection, transaction, info.DeleteSql, [info.PrimaryKey], rows);
     }
 
     private static object? GetProviderValue(ColumnInfo column, ObjectSnapshot snapshot, object dbObject)
@@ -290,6 +365,16 @@ internal class FastProjection
             .Select(fk => fk.Properties[0])
             .ToList();
 
+        // Foreign keys to other projected rows, self references included. The SnapshotId shadow FK points at the
+        // snapshot table, which a projected write never deletes from.
+        var parentForeignKeys = entityType.GetForeignKeys()
+            .Where(fk => fk.Properties.All(p => p.Name != ObjectSnapshot.ShadowRefName && !pkPropertyNames.Contains(p.Name)))
+            .ToList();
+        var foreignKeyColumns = columns
+            .Where(c => parentForeignKeys.Any(fk => fk.Properties.Contains(c.Property)))
+            .ToList();
+        var parentTypes = parentForeignKeys.Select(fk => fk.PrincipalEntityType.ClrType).ToHashSet();
+
         var delimitedTable = sqlHelper.DelimitIdentifier(tableName, schema);
         var columnList = string.Join(",", columns.Select(c => c.DelimitedName));
         var parameterList = string.Join(",", columns.Select((_, i) => "@p" + i));
@@ -303,6 +388,12 @@ internal class FastProjection
             columns,
             pk,
             selfReferenceProperties,
+            foreignKeyColumns,
+            parentTypes,
+            // @p0 is the primary key, as in DeleteSql
+            ReparentSql: foreignKeyColumns.Count == 0
+                ? null
+                : $"UPDATE {delimitedTable} SET {string.Join(",", foreignKeyColumns.Select((c, i) => $"{c.DelimitedName}=@p{i + 1}"))} WHERE {pk.DelimitedName}=@p0;",
             InsertSql: $"INSERT INTO {delimitedTable} ({columnList}) VALUES ({parameterList}) {onConflict};",
             DeleteSql: $"DELETE FROM {delimitedTable} WHERE {pk.DelimitedName}=@p0;");
     }
@@ -347,6 +438,9 @@ internal class FastProjection
         IReadOnlyList<ColumnInfo> Columns,
         ColumnInfo PrimaryKey,
         IReadOnlyList<IProperty> SelfReferenceProperties,
+        IReadOnlyList<ColumnInfo> ForeignKeyColumns,
+        IReadOnlySet<Type> ParentTypes,
+        string? ReparentSql,
         string InsertSql,
         string DeleteSql);
 }

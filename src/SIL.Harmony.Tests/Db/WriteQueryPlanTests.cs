@@ -2,6 +2,7 @@ using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using SIL.Harmony.Config;
 using SIL.Harmony.Sample;
 
 namespace SIL.Harmony.Tests.Db;
@@ -20,7 +21,12 @@ public class WriteQueryPlanTests
         var plans = new QueryPlanRecorder();
         //validation is off because it reads every commit on purpose
         await using var dataModelTest = new DataModelTestBase(alwaysValidate: false, configure: services =>
-            services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans)));
+        {
+            services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans));
+            //this is about Harmony's own queries: the sample's antonym-text reaction looks up what references a word
+            //whose text changed, which scans the snapshots like the delete below does
+            services.Configure<HarmonyConfig>(config => config.Reactions.Clear());
+        });
         var wordIds = Enumerable.Range(0, entityCount).Select(_ => Guid.NewGuid()).ToArray();
         //the first write has no checkpoint to resume from, so it loads the whole (empty) history, which is a scan
         await dataModelTest.WriteNextChange(wordIds.Select(id => dataModelTest.SetWord(id, "first")));

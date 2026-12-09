@@ -1,0 +1,53 @@
+﻿{
+  $type: ReplayState,
+  Snapshots: [
+    {
+      $type: LatestSnapshot,
+      EntityId: Guid_1,
+      TypeName: Word,
+      Commit: 5,
+      IsRoot: false,
+      Deleted: true,
+      Entity: {
+        $type: Word,
+        Text: hot,
+        Id: Guid_1,
+        DeletedAt: DateTimeOffset_1,
+        Antonym: {
+          $type: Word,
+          Text: cold,
+          Id: Guid_2,
+          Antonym: {
+            $type: Word,
+            Text: hot,
+            Id: Guid_1
+          },
+          AntonymId: Guid_1,
+          AntonymText: hot
+        },
+        AntonymId: Guid_2,
+        AntonymText: cold
+      }
+    },
+    {
+      $type: LatestSnapshot,
+      EntityId: Guid_2,
+      TypeName: Word,
+      Commit: 5,
+      IsRoot: false,
+      Deleted: false,
+      Entity: {
+        $type: Word,
+        Text: cold,
+        Id: Guid_2
+      }
+    }
+  ],
+  Words: [
+    {
+      $type: Word,
+      Text: cold,
+      Id: Guid_2
+    }
+  ]
+}

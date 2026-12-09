@@ -48,6 +48,7 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
         if (commitsToApply.Count == 0) return;
 
         ISnapshotView baseline;
+        RolledBackEntities? rolledBack = null;
         // A database with no checkpoints replays all of history,
         // which is what we want, because it will trigger creating checkpoints
         if (checkpoint is null)
@@ -58,14 +59,14 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
         }
         else
         {
-            await repo.DeleteSnapshotsAfter(checkpoint.Commit);
+            rolledBack = await repo.DeleteSnapshotsAfter(checkpoint.Commit);
             //the current table is the state at the checkpoint, because the delete above just made it so
             baseline = repo.CurrentSnapshotView();
         }
 
         await PreloadTouched(baseline, commitsToApply);
         var (newSnapshots, checkpoints) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(baseline, commitsToApply, Config, logger, policy);
-        await repo.AddSnapshots(newSnapshots, checkpoints);
+        await repo.AddSnapshots(newSnapshots, checkpoints, rolledBack);
     }
 
     /// <summary>Rebuilds every snapshot from all of history.</summary>

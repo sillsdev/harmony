@@ -121,9 +121,45 @@ public class SnapshotWorkerTests : CommitTestBase
 
         var (snapshots, _) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(baseline, [delete], SampleConfig, NullLogger.Instance);
 
-        //the example only references the definition, so it's deleted by the recursive MarkDeleted
+        //the example only references the definition, so it's deleted when the definition deleting itself sets off the cascade again
         snapshots.Should().HaveCount(3).And.OnlyContain(s => s.EntityIsDeleted && s.CommitId == delete.Id);
         snapshots.Select(s => s.EntityId).Should().BeEquivalentTo([word.Id, definition.Id, example.Id]);
+    }
+
+    /// <summary>creates a word that is deleted from the start, like an entity created under a parent that is already deleted</summary>
+    private class NewDeletedWordChange(Guid entityId) : CreateChange<Word>(entityId)
+    {
+        public override ValueTask<Word> NewEntity(Commit commit, IChangeContext context) =>
+            new(new Word { Id = EntityId, Text = "born deleted", DeletedAt = commit.DateTime });
+    }
+
+    [Fact]
+    public async Task AnEntityCreatedDeletedDoesNotSetOffTheDeleteCascade()
+    {
+        var bornDeletedId = Guid.NewGuid();
+        var referrer = new Word { Id = Guid.NewGuid(), Text = "cold", AntonymId = bornDeletedId };
+        var baseline = Baseline(referrer);
+        var create = NextCommit(new NewDeletedWordChange(bornDeletedId));
+
+        var (snapshots, _) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(baseline, [create], SampleConfig, NullLogger.Instance);
+
+        snapshots.Should().ContainSingle("the cascade runs when a live entity is deleted, and this one never was live")
+            .Which.EntityId.Should().Be(bornDeletedId);
+    }
+
+    [Fact]
+    public async Task DeletingAnEntityThatReferencesItselfLeavesThatReferenceInPlace()
+    {
+        var word = new Word { Id = Guid.NewGuid(), Text = "hot" };
+        word.AntonymId = word.Id;
+        var baseline = Baseline(word);
+        var delete = NextCommit(DeleteWord(word.Id));
+
+        var (snapshots, _) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(baseline, [delete], SampleConfig, NullLogger.Instance);
+
+        var snapshot = snapshots.Should().ContainSingle().Subject;
+        snapshot.EntityIsDeleted.Should().BeTrue();
+        WordFrom(snapshot).AntonymId.Should().Be(word.Id);
     }
 
     [Fact]

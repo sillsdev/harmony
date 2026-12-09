@@ -390,7 +390,9 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     /// <summary>
     /// Saves the snapshots and, with them, which commits a later replay can resume from.
     /// </summary>
-    public Task AddSnapshots(IEnumerable<ObjectSnapshot> snapshots, IReadOnlyList<CheckpointFlag> checkpointFlags)
+    /// <param name="isFullRebuild">The projected tables were just emptied; see <see cref="ProjectedEntityBatch.IsFullRebuild"/>.</param>
+    public Task AddSnapshots(IEnumerable<ObjectSnapshot> snapshots, IReadOnlyList<CheckpointFlag> checkpointFlags,
+        bool isFullRebuild = false)
     {
         //the commits are tracked, so this rides along on the save below
         foreach (var (commit, isCheckpoint) in checkpointFlags)
@@ -402,7 +404,7 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
         return _fastProjection.AddSnapshotsRawAsync(
             _dbContext,
             snapshotList,
-            notify ? NotifyProjectedChanges : null);
+            notify ? latest => NotifyProjectedChanges(latest, isFullRebuild) : null);
     }
 
     private bool ShouldNotifyProjectedChanges()
@@ -414,8 +416,10 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
             HarmonyConfig.DefaultOnProjectedEntitiesChanged);
     }
 
-    private async ValueTask NotifyProjectedChanges(IReadOnlyCollection<ObjectSnapshot> latest)
+    private async ValueTask NotifyProjectedChanges(IReadOnlyCollection<ObjectSnapshot> latest, bool isFullRebuild)
     {
+        //an empty full rebuild still tells interceptors the tables are now empty
+        if (latest.Count == 0 && !isFullRebuild) return;
         var changes = new List<ProjectedEntityChange>(latest.Count);
         foreach (var snapshot in latest)
         {
@@ -430,7 +434,7 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
             });
         }
 
-        var batch = new ProjectedEntityBatch { DbContext = _dbContext, Changes = changes };
+        var batch = new ProjectedEntityBatch { DbContext = _dbContext, Changes = changes, IsFullRebuild = isFullRebuild };
         foreach (var interceptor in _interceptors)
             await interceptor.OnProjectedEntitiesChanged(batch);
         await _crdtConfig.Value.OnProjectedEntitiesChanged(batch);

@@ -47,7 +47,7 @@ internal class FastProjection
             {
                 var latest = LatestPerEntity(snapshots);
                 await ProjectAsync(dbContext, latest);
-                if (latest.Count > 0 && afterProjectedWrite is not null)
+                if (afterProjectedWrite is not null)
                 {
                     await afterProjectedWrite(latest.Values);
                 }

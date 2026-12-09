@@ -12,10 +12,12 @@ public class ProjectedEntityInterceptorTests
     private sealed class RecordingInterceptor : IProjectedEntityInterceptor
     {
         public List<IReadOnlyList<(Guid Id, ProjectedChangeKind Kind, string? WordText)>> Invocations { get; } = [];
+        public List<bool> FullRebuilds { get; } = [];
 
         public ValueTask OnProjectedEntitiesChanged(ProjectedEntityBatch batch)
         {
             Invocations.Add(Record(batch));
+            FullRebuilds.Add(batch.IsFullRebuild);
             return ValueTask.CompletedTask;
         }
     }
@@ -46,6 +48,82 @@ public class ProjectedEntityInterceptorTests
         {
             services.AddScoped<IProjectedEntityInterceptor>(_ => interceptor);
         });
+
+    private static DataModelTestBase CreateWithCheckpointEveryCommit(RecordingInterceptor interceptor) =>
+        new(configure: services =>
+        {
+            services.AddScoped<IProjectedEntityInterceptor>(_ => interceptor);
+            services.Configure<HarmonyConfig>(config => config.MaxChangesBetweenSnapshotCheckpoints = 1);
+        });
+
+    [Fact]
+    public async Task Write_after_a_checkpoint_is_not_a_full_rebuild()
+    {
+        var interceptor = new RecordingInterceptor();
+        var fixture = CreateWithCheckpointEveryCommit(interceptor);
+
+        await fixture.WriteNextChange(new NewWordChange(Guid.NewGuid(), "a"));
+        await fixture.WriteNextChange(new NewWordChange(Guid.NewGuid(), "b"));
+
+        interceptor.FullRebuilds.Should().Equal(true, false);
+    }
+
+    [Fact]
+    public async Task Out_of_order_commit_that_rewinds_to_a_checkpoint_is_not_a_full_rebuild()
+    {
+        var interceptor = new RecordingInterceptor();
+        var fixture = CreateWithCheckpointEveryCommit(interceptor);
+        var first = await fixture.WriteNextChange(new NewWordChange(Guid.NewGuid(), "a"));
+        await fixture.WriteNextChange(new NewWordChange(Guid.NewGuid(), "b"));
+
+        await fixture.WriteChangeAfter(first, new NewWordChange(Guid.NewGuid(), "c"));
+
+        interceptor.FullRebuilds[^1].Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Commit_before_all_history_is_a_full_rebuild_listing_every_entity()
+    {
+        var interceptor = new RecordingInterceptor();
+        var fixture = CreateWithCheckpointEveryCommit(interceptor);
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var c = Guid.NewGuid();
+        var first = await fixture.WriteNextChange(new NewWordChange(a, "a"));
+        await fixture.WriteNextChange(new NewWordChange(b, "b"));
+
+        await fixture.WriteChangeBefore(first, new NewWordChange(c, "c"));
+
+        interceptor.FullRebuilds[^1].Should().BeTrue();
+        interceptor.Invocations[^1].Select(change => change.Id).Should().BeEquivalentTo([a, b, c]);
+    }
+
+    [Fact]
+    public async Task RegenerateSnapshots_is_a_full_rebuild()
+    {
+        var interceptor = new RecordingInterceptor();
+        var fixture = CreateWithCheckpointEveryCommit(interceptor);
+        var id = Guid.NewGuid();
+        await fixture.WriteNextChange(new NewWordChange(id, "a"));
+        await fixture.WriteNextChange(new SetWordTextChange(id, "b"));
+
+        await fixture.DataModel.RegenerateSnapshots();
+
+        interceptor.FullRebuilds[^1].Should().BeTrue();
+        interceptor.Invocations[^1].Should().BeEquivalentTo([(id, ProjectedChangeKind.Upsert, "b")]);
+    }
+
+    [Fact]
+    public async Task RegenerateSnapshots_without_commits_notifies_an_empty_full_rebuild()
+    {
+        var interceptor = new RecordingInterceptor();
+        var fixture = CreateWithInterceptor(interceptor);
+
+        await fixture.DataModel.RegenerateSnapshots();
+
+        interceptor.Invocations.Should().ContainSingle().Which.Should().BeEmpty();
+        interceptor.FullRebuilds.Should().Equal(true);
+    }
 
     [Fact]
     public async Task Create_notifies_once_with_upsert()

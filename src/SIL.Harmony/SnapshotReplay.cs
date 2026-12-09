@@ -65,7 +65,7 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
 
         await PreloadTouched(baseline, commitsToApply);
         var (newSnapshots, checkpoints) = await SnapshotWorker.ComputeNewSnapshotsAndCheckpoints(baseline, commitsToApply, Config, logger, policy);
-        await repo.AddSnapshots(newSnapshots, checkpoints);
+        await repo.AddSnapshots(newSnapshots, checkpoints, isFullRebuild: checkpoint is null);
     }
 
     /// <summary>Rebuilds every snapshot from all of history.</summary>
@@ -73,7 +73,11 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
     {
         var wholeHistory = await repo.WholeHistory();
         //Replay does nothing without commits, which would leave snapshots with no history behind them in place
-        if (wholeHistory.Commits.Count == 0) await repo.DeleteSnapshotsAndProjectedTables();
+        if (wholeHistory.Commits.Count == 0)
+        {
+            await repo.DeleteSnapshotsAndProjectedTables();
+            await repo.AddSnapshots([], [], isFullRebuild: true);
+        }
         else await UpdateSnapshots(repo, wholeHistory, ReplayPolicy.Lenient);
     }
 

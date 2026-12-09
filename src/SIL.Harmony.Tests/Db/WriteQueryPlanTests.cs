@@ -2,6 +2,7 @@ using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using SIL.Harmony.Db;
 using SIL.Harmony.Sample;
 
 namespace SIL.Harmony.Tests.Db;
@@ -13,14 +14,19 @@ namespace SIL.Harmony.Tests.Db;
 public class WriteQueryPlanTests
 {
     [Theory]
-    [InlineData(1)]
-    [InlineData(3)]
-    public async Task Writing_DoesNotScanTheHistory(int entityCount)
+    [InlineData(1, false)]
+    [InlineData(3, false)]
+    [InlineData(1, true)]
+    [InlineData(3, true)]
+    public async Task Writing_DoesNotScanTheHistory(int entityCount, bool withProjectedEntityInterceptor)
     {
         var plans = new QueryPlanRecorder();
         //validation is off because it reads every commit on purpose
         await using var dataModelTest = new DataModelTestBase(alwaysValidate: false, configure: services =>
-            services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans)));
+        {
+            services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans));
+            if (withProjectedEntityInterceptor) services.AddScoped<IProjectedEntityInterceptor, NoOpInterceptor>();
+        });
         var wordIds = Enumerable.Range(0, entityCount).Select(_ => Guid.NewGuid()).ToArray();
         //the first write has no checkpoint to resume from, so it loads the whole (empty) history, which is a scan
         await dataModelTest.WriteNextChange(wordIds.Select(id => dataModelTest.SetWord(id, "first")));
@@ -65,6 +71,38 @@ public class WriteQueryPlanTests
                 "SCAN json_each VIRTUAL TABLE INDEX 1:",
                 "SCAN CONSTANT ROW",
             ]);
+    }
+
+    [Fact]
+    public async Task RewindingWithAnInterceptor_DoesNotGroupTheWholeHistory()
+    {
+        var plans = new QueryPlanRecorder();
+        await using var dataModelTest = new DataModelTestBase(alwaysValidate: false, configure: services =>
+        {
+            services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans));
+            services.AddScoped<IProjectedEntityInterceptor, NoOpInterceptor>();
+        });
+        var wordId = Guid.NewGuid();
+        var first = await dataModelTest.WriteNextChange(dataModelTest.SetWord(wordId, "first"));
+        var latest = await dataModelTest.WriteChangeAt(first.DateTime.AddHours(2), dataModelTest.SetWord(wordId, "latest"));
+        plans.Steps.Clear();
+
+        await dataModelTest.WriteChangeBefore(latest, dataModelTest.SetWord(wordId, "between"));
+
+        plans.Steps.Should().Contain(step => step.Sql.Contains("json_each"), "the rewound entities' current snapshots should be read by id");
+        ShouldReadSnapshotsByIndexWheneverScanningS(plans);
+        plans.Steps.Where(step => step.Plan.StartsWith("SCAN", StringComparison.Ordinal))
+            .Select(step => step.Plan).Distinct()
+            .Should().BeSubsetOf([
+                "SCAN s",
+                "SCAN json_each VIRTUAL TABLE INDEX 1:",
+                "SCAN CONSTANT ROW",
+            ]);
+    }
+
+    private sealed class NoOpInterceptor : IProjectedEntityInterceptor
+    {
+        public ValueTask OnProjectedEntitiesChanged(ProjectedEntityBatch batch) => ValueTask.CompletedTask;
     }
 
     /// <summary>"SCAN s" could be the candidate rows or the whole snapshots table, so every command with one has to read the table by index</summary>

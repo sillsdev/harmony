@@ -13,13 +13,16 @@ public class DbContextTests : DataModelTestBase
         await Verify(DbContext.Model.ToDebugString(MetadataDebugStringOptions.LongDefault));
     }
 
-    // EFCore.ComplexIndexes only reaches EnsureCreated via UseComplexIndexes(); without it these
-    // exist in migrated databases only.
+    // Pinned to the SQL EFCore.ComplexIndexes created, so existing databases keep their schema; apps using
+    // migrations still need an empty migration to refresh their model snapshot.
     [Fact]
     public async Task EnsureCreatedCreatesTheComplexIndexes()
     {
-        var indexNames = await GetIndexNames("Commits");
-        indexNames.Should().Contain(["IX_Commits_DateTime_Counter_Id", "IX_Commits_Checkpoint"]);
+        var indexSql = await GetIndexSql("Commits");
+        indexSql.Should().Contain([
+            "CREATE INDEX \"IX_Commits_DateTime_Counter_Id\" ON \"Commits\" (\"DateTime\", \"Counter\", \"Id\")",
+            "CREATE INDEX \"IX_Commits_Checkpoint\" ON \"Commits\" (\"DateTime\", \"Counter\", \"Id\") WHERE \"IsSnapshotCheckpoint\""
+        ]);
     }
 
     [Fact]
@@ -29,10 +32,15 @@ public class DbContextTests : DataModelTestBase
         indexNames.Should().Contain(["IX_Snapshots_CommitId_EntityId", "IX_Snapshots_EntityId"]);
     }
 
-    private async Task<List<string>> GetIndexNames(string table)
+    private Task<List<string>> GetIndexNames(string table) => QueryIndexes("name", table);
+
+    // Implicit indexes (sqlite_autoindex_*) have null sql, coalesced so the string read doesn't throw.
+    private Task<List<string>> GetIndexSql(string table) => QueryIndexes("coalesce(sql, '')", table);
+
+    private async Task<List<string>> QueryIndexes(string column, string table)
     {
         await using var command = DbContext.Database.GetDbConnection().CreateCommand();
-        command.CommandText = "select name from sqlite_master where type = 'index' and tbl_name = $table";
+        command.CommandText = $"select {column} from sqlite_master where type = 'index' and tbl_name = $table";
         var parameter = command.CreateParameter();
         parameter.ParameterName = "$table";
         parameter.Value = table;

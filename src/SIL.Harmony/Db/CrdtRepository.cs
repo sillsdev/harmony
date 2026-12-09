@@ -294,7 +294,6 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
         var rewoundEntityIds = await SnapshotsAfter(resumeFrom.Commit).Select(s => s.EntityId).Distinct().ToListAsync();
         if (rewoundEntityIds.Count == 0) return [];
         return await DbSnapshotView.CurrentSnapshotsQuery(_dbContext, upToInclusive: null, CandidateFilter.EntityIds(rewoundEntityIds))
-            .Include(s => s.Commit)
             .ToDictionaryAsync(s => s.EntityId);
     }
 

@@ -248,8 +248,8 @@ internal class SnapshotWorker : ISnapshotView
 
         await _crdtConfig.BeforeSaveObject.Invoke(entity.DbObject, newSnapshot);
 
-        //nothing recorded yet means prevSnapshot came from the baseline
-        if (!_latestSnapshots.ContainsKey(newSnapshot.EntityId)) _baselineSnapshots[newSnapshot.EntityId] = prevSnapshot;
+        //the first touch's prevSnapshot is the baseline's
+        _baselineSnapshots.TryAdd(newSnapshot.EntityId, prevSnapshot);
 
         if (_latestSnapshots.TryGetValue(newSnapshot.EntityId, out var superseded) && _checkpointPolicy.Supersede(superseded, by: newSnapshot))
         {

@@ -166,6 +166,30 @@ public class ProjectedEntityInterceptorTests
     }
 
     [Fact]
+    public async Task Config_delegate_alone_gets_previous()
+    {
+        var changes = new List<ProjectedEntityChange>();
+        var fixture = new DataModelTestBase(configure: services =>
+        {
+            services.Configure<HarmonyConfig>(config =>
+            {
+                config.OnProjectedEntitiesChanged = batch =>
+                {
+                    changes.AddRange(batch.Changes);
+                    return ValueTask.CompletedTask;
+                };
+            });
+        });
+        var id = Guid.NewGuid();
+
+        await fixture.WriteNextChange(new NewWordChange(id, "a"));
+        var latest = await fixture.WriteNextChange(new SetWordTextChange(id, "b"));
+        await fixture.WriteChangeBefore(latest, new SetWordTextChange(id, "between"));
+
+        changes[^1].Previous.Should().BeOfType<Word>().Which.Text.Should().Be("b");
+    }
+
+    [Fact]
     public async Task Di_then_config_see_the_same_batch()
     {
         var interceptor = new RecordingInterceptor();
@@ -338,6 +362,24 @@ public class ProjectedEntityInterceptorTests
         await fixture.WriteChangeBefore(latest, new SetWordTextChange(id, "b"));
 
         interceptor.Batches.Should().HaveCount(3);
+        var change = LastChangeFor(interceptor, id);
+        ((Word)change.Entity).Text.Should().Be("c");
+        change.Previous.Should().BeOfType<Word>().Which.Text.Should().Be("c");
+    }
+
+    [Fact]
+    public async Task Previous_is_the_projected_state_when_a_rewind_replays_an_entity_created_after_the_checkpoint()
+    {
+        var interceptor = new RecordingInterceptor();
+        var fixture = CreateWithInterceptor(interceptor);
+        var otherId = Guid.NewGuid();
+        var id = Guid.NewGuid();
+
+        var first = await fixture.WriteNextChange(new NewWordChange(otherId, "other"));
+        var create = await fixture.WriteChangeAt(first.DateTime.AddHours(2), new NewWordChange(id, "c"));
+        //the checkpoint's baseline doesn't have the entity, so only the rewound snapshot knows it
+        await fixture.WriteChangeBefore(create, new SetWordTextChange(otherId, "b"));
+
         var change = LastChangeFor(interceptor, id);
         ((Word)change.Entity).Text.Should().Be("c");
         change.Previous.Should().BeOfType<Word>().Which.Text.Should().Be("c");

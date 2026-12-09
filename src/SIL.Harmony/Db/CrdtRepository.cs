@@ -195,10 +195,15 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
 
     public async Task DeleteSnapshotsAfter(Commit commit)
     {
+        await SnapshotsAfter(commit).ExecuteDeleteAsync();
+    }
+
+    private IQueryable<ObjectSnapshot> SnapshotsAfter(Commit commit)
+    {
         //going through the commits the snapshots hang off beats filtering the snapshots themselves: the sort key lives
         //on Commits, so the direct form has to join every snapshot row to its commit
         var staleCommitIds = Commits.WhereAfter(commit).Select(c => c.Id);
-        await Snapshots.Where(s => staleCommitIds.Contains(s.CommitId)).ExecuteDeleteAsync();
+        return Snapshots.Where(s => staleCommitIds.Contains(s.CommitId));
     }
 
     public async Task DeleteSnapshotsAndProjectedTables()
@@ -277,6 +282,19 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     private static async Task DeleteProjectedTable<T>(ICrdtDbContext dbContext) where T : class
     {
         await dbContext.Set<T>().ExecuteDeleteAsync();
+    }
+
+    /// <summary>
+    /// The current snapshot of every entity whose current snapshot <see cref="DeleteSnapshotsAfter"/> is about to delete
+    /// when a replay resumes from <paramref name="resumeFrom"/>. Every other entity's current snapshot survives the
+    /// delete, so the replay's baseline still has it.
+    /// </summary>
+    public async Task<Dictionary<Guid, ObjectSnapshot>> CurrentSnapshotsRewoundBy(CheckpointCommit resumeFrom)
+    {
+        var rewoundEntityIds = await SnapshotsAfter(resumeFrom.Commit).Select(s => s.EntityId).Distinct().ToListAsync();
+        if (rewoundEntityIds.Count == 0) return [];
+        return await DbSnapshotView.CurrentSnapshotsQuery(_dbContext, upToInclusive: null, CandidateFilter.EntityIds(rewoundEntityIds))
+            .ToDictionaryAsync(s => s.EntityId);
     }
 
     public IQueryable<Commit> CurrentCommits()
@@ -390,7 +408,10 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     /// <summary>
     /// Saves the snapshots and, with them, which commits a later replay can resume from.
     /// </summary>
-    public Task AddSnapshots(IEnumerable<ObjectSnapshot> snapshots, IReadOnlyList<CheckpointFlag> checkpointFlags)
+    /// <param name="preBatchSnapshots">becomes <see cref="ProjectedEntityChange.Previous"/>; null leaves it null</param>
+    public Task AddSnapshots(IEnumerable<ObjectSnapshot> snapshots,
+        IReadOnlyList<CheckpointFlag> checkpointFlags,
+        IReadOnlyDictionary<Guid, ObjectSnapshot?>? preBatchSnapshots = null)
     {
         //the commits are tracked, so this rides along on the save below
         foreach (var (commit, isCheckpoint) in checkpointFlags)
@@ -402,10 +423,10 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
         return _fastProjection.AddSnapshotsRawAsync(
             _dbContext,
             snapshotList,
-            notify ? NotifyProjectedChanges : null);
+            notify ? latest => NotifyProjectedChanges(latest, preBatchSnapshots) : null);
     }
 
-    private bool ShouldNotifyProjectedChanges()
+    internal bool ShouldNotifyProjectedChanges()
     {
         if (!_crdtConfig.Value.EnableProjectedTables) return false;
         if (_interceptors.Length > 0) return true;
@@ -414,7 +435,8 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
             HarmonyConfig.DefaultOnProjectedEntitiesChanged);
     }
 
-    private async ValueTask NotifyProjectedChanges(IReadOnlyCollection<ObjectSnapshot> latest)
+    private async ValueTask NotifyProjectedChanges(IReadOnlyCollection<ObjectSnapshot> latest,
+        IReadOnlyDictionary<Guid, ObjectSnapshot?>? preBatchSnapshots)
     {
         var changes = new List<ProjectedEntityChange>(latest.Count);
         foreach (var snapshot in latest)
@@ -426,7 +448,11 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
                 EntityId = snapshot.EntityId,
                 ClrType = entity.GetType(),
                 Kind = snapshot.EntityIsDeleted ? ProjectedChangeKind.Delete : ProjectedChangeKind.Upsert,
-                Snapshot = snapshot
+                Snapshot = snapshot,
+                Previous = preBatchSnapshots?.GetValueOrDefault(snapshot.EntityId) is { EntityIsDeleted: false } previous
+                    && previous.Entity.DbObject.GetType() == entity.GetType()
+                    ? previous.Entity.DbObject
+                    : null
             });
         }
 

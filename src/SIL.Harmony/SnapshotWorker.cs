@@ -23,6 +23,7 @@ internal class SnapshotWorker : ISnapshotView
     private readonly Dictionary<Guid, ObjectSnapshot> _latestSnapshots = [];
     /// <summary>superseded snapshots the policy says must still be persisted</summary>
     private readonly List<ObjectSnapshot> _keptSupersededSnapshots = [];
+    private readonly Dictionary<Guid, ObjectSnapshot?> _baselineSnapshots = [];
 
     /// <param name="baseline">the snapshots the commits are applied on top of</param>
     /// <param name="policy">which commits throw <see cref="CommitValidationException"/> when a change targets an
@@ -53,13 +54,28 @@ internal class SnapshotWorker : ISnapshotView
     /// The snapshots to persist, and which of the batch commits a later replay can resume from.
     /// Persisting both is the caller's job.
     /// </summary>
-    internal static async Task<(IReadOnlyList<ObjectSnapshot> Snapshots, CheckpointFlag[] CheckpointFlags)> ComputeNewSnapshotsAndCheckpoints(
+    /// <returns>also each replayed entity's baseline snapshot, see <see cref="ReplayResult.BaselineSnapshots"/></returns>
+    internal static async Task<ReplayResult> ComputeNewSnapshotsAndCheckpoints(
         ISnapshotView baseline, SortedSet<Commit> commits, HarmonyConfig crdtConfig, ILogger logger, ReplayPolicy policy = default)
     {
         var worker = new SnapshotWorker(baseline, commits, crdtConfig, logger, policy);
         await worker.ApplyCommitChanges();
         IReadOnlyList<ObjectSnapshot> snapshots = [.. worker._keptSupersededSnapshots, .. worker._latestSnapshots.Values];
-        return (snapshots, worker._checkpointPolicy.CheckpointFlags());
+        return new ReplayResult(snapshots, worker._checkpointPolicy.CheckpointFlags(), worker._baselineSnapshots);
+    }
+
+    /// <param name="BaselineSnapshots">for every entity in <paramref name="Snapshots"/>, its snapshot in the baseline;
+    /// null when the baseline didn't have it</param>
+    internal sealed record ReplayResult(
+        IReadOnlyList<ObjectSnapshot> Snapshots,
+        CheckpointFlag[] CheckpointFlags,
+        IReadOnlyDictionary<Guid, ObjectSnapshot?> BaselineSnapshots)
+    {
+        public void Deconstruct(out IReadOnlyList<ObjectSnapshot> snapshots, out CheckpointFlag[] checkpointFlags)
+        {
+            snapshots = Snapshots;
+            checkpointFlags = CheckpointFlags;
+        }
     }
 
     private async ValueTask ApplyCommitChanges()
@@ -231,6 +247,9 @@ internal class SnapshotWorker : ISnapshotView
         var newSnapshot = new ObjectSnapshot(entity, context.Commit, isRoot);
 
         await _crdtConfig.BeforeSaveObject.Invoke(entity.DbObject, newSnapshot);
+
+        //the first touch's prevSnapshot is the baseline's
+        _baselineSnapshots.TryAdd(newSnapshot.EntityId, prevSnapshot);
 
         if (_latestSnapshots.TryGetValue(newSnapshot.EntityId, out var superseded) && _checkpointPolicy.Supersede(superseded, by: newSnapshot))
         {

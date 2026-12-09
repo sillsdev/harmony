@@ -81,7 +81,13 @@ public static class CrdtSampleKernel
                     .HasForeignKey(d => d.WordId)
                     .OnDelete(DeleteBehavior.Cascade);
             })
-            .Add<Example>()
+            .Add<Example>(builder =>
+            {
+                builder.HasOne<Definition>()
+                    .WithMany()
+                    .HasForeignKey(e => e.DefinitionId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            })
             .Add<Tag>(builder =>
             {
                 builder.HasIndex(tag => tag.Text).IsUnique();

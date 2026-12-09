@@ -74,6 +74,10 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
         await repo.AddSnapshots(replay.Snapshots, replay.CheckpointFlags, rewound is null ? null : PreBatchSnapshots(replay, rewound));
     }
 
+    /// <summary>
+    /// Each replayed entity's snapshot from before this batch: the current one the rewind deleted if there was one,
+    /// otherwise the one in the checkpoint baseline.
+    /// </summary>
     private static Dictionary<Guid, ObjectSnapshot?> PreBatchSnapshots(
         SnapshotWorker.ReplayResult replay,
         Dictionary<Guid, ObjectSnapshot> rewound)

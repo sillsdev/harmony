@@ -105,14 +105,14 @@ internal class FastProjection
             .ToDictionary(g => g.Key, g => g.ToList());
         var orderedTypes = OrderTypesByDependency(dbContext.Model, byType.Keys);
 
-        var reparented = await ReparentRowsOfDeletedParentsAsync(dbContext, connection, transaction, sqlHelper, byType);
-
         // deletes before upserts (like the slow path) so a unique value can be freed and re-inserted within the
         // same batch; children before parents (reverse dependency order) to satisfy FK constraints.
+        var reparentedTypes = new HashSet<Type>();
         for (var i = orderedTypes.Count - 1; i >= 0; i--)
         {
             var deleted = byType[orderedTypes[i]].Where(s => s.EntityIsDeleted).ToList();
             if (deleted.Count == 0) continue;
+            await ReparentRowsOfDeletedParentsAsync(dbContext, connection, transaction, sqlHelper, byType, orderedTypes[i], reparentedTypes);
             var info = GetTableInfo(dbContext, orderedTypes[i], sqlHelper);
             await DeletePerQueryAsync(connection, transaction, info, deleted);
         }
@@ -128,57 +128,53 @@ internal class FastProjection
             live = OrderRowsBySelfReference(info, live);
             await UpsertPerQueryAsync(connection, transaction, info, live);
         }
-
-        // every parent is written now, so the checks can be immediate again for the rest of the caller's transaction
-        if (reparented) await SetDeferForeignKeysAsync(connection, transaction, false);
     }
 
     /// <summary>
     /// The deletes run before the upserts, so a row that moves away from a parent this batch deletes would still
     /// point at that parent when its row goes. With ON DELETE CASCADE the database then deletes the row and every row
-    /// below it, and the upserts only bring back the rows that are in this batch. So such a row gets its foreign
-    /// keys written first, which is the only part of it the deletes care about. The rest of the row waits for
-    /// the upserts, because a unique value may only be free once the deletes are done.
+    /// below it, and the upserts only bring back the rows that are in this batch. So before the rows of
+    /// <paramref name="parentType"/> go, the live rows of each type with a foreign key to it get their foreign keys
+    /// written, which is the only part of them the deletes care about. Their own type's deletes ran first (children
+    /// before parents), so a unique index over foreign keys can take a value one of those deletes freed. The rest of
+    /// the row waits for the upserts, because a unique value may only be free once every delete is done.
     /// </summary>
-    /// <returns>true when foreign key checks were deferred, because a new parent may not have its row yet</returns>
-    private async Task<bool> ReparentRowsOfDeletedParentsAsync(
+    /// <param name="reparentedTypes">the types written this way earlier in the batch; their foreign keys are final</param>
+    private async Task ReparentRowsOfDeletedParentsAsync(
         ICrdtDbContext dbContext,
         DbConnection connection,
         DbTransaction transaction,
         ISqlGenerationHelper sqlHelper,
-        Dictionary<Type, List<ObjectSnapshot>> byType)
+        Dictionary<Type, List<ObjectSnapshot>> byType,
+        Type parentType,
+        HashSet<Type> reparentedTypes)
     {
-        var typesWithDeletes = byType.Where(pair => pair.Value.Any(s => s.EntityIsDeleted)).Select(pair => pair.Key).ToHashSet();
-        if (typesWithDeletes.Count == 0) return false;
-
-        var deferred = false;
         foreach (var (type, snapshots) in byType)
         {
+            if (reparentedTypes.Contains(type)) continue;
             var info = GetTableInfo(dbContext, type, sqlHelper);
-            if (info.ReparentSql is null || !info.ParentTypes.Overlaps(typesWithDeletes)) continue;
+            if (info.ReparentSql is null || !info.ParentTypes.Contains(parentType)) continue;
             var live = snapshots.Where(s => !s.EntityIsDeleted).ToList();
             if (live.Count == 0) continue;
-            if (!deferred)
-            {
-                await SetDeferForeignKeysAsync(connection, transaction, true);
-                deferred = true;
-            }
+            // a new parent may not have its row until the upserts
+            if (reparentedTypes.Count == 0) await DeferForeignKeysAsync(connection, transaction);
+            reparentedTypes.Add(type);
 
             await ExecutePerRowAsync(connection, transaction, info.ReparentSql, [info.PrimaryKey, .. info.ForeignKeyColumns], live);
         }
-
-        return deferred;
     }
 
     /// <summary>
-    /// Deferring moves the check of a foreign key to the commit, while ON DELETE actions still run with their
-    /// statement. SQLite also turns it off by itself when the transaction ends.
+    /// Moves the check of every foreign key to the commit, while ON DELETE actions still run with their statement.
+    /// SQLite checks the deferred violations at COMMIT and then turns this off by itself. Never turn it off by hand
+    /// before then: that discards every violation counted while it was on, so a row left without its parent would
+    /// commit silently.
     /// </summary>
-    private static async Task SetDeferForeignKeysAsync(DbConnection connection, DbTransaction transaction, bool defer)
+    private static async Task DeferForeignKeysAsync(DbConnection connection, DbTransaction transaction)
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = $"PRAGMA defer_foreign_keys = {(defer ? "ON" : "OFF")};";
+        command.CommandText = "PRAGMA defer_foreign_keys = ON;";
         await command.ExecuteNonQueryAsync();
     }
 

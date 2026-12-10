@@ -135,8 +135,8 @@ internal class FastProjection
     /// point at that parent when its row goes. With ON DELETE CASCADE the database then deletes the row and every row
     /// below it, and the upserts only bring back the rows that are in this batch. So before the rows of
     /// <paramref name="parentType"/> go, the live rows of each type with a foreign key to it get their foreign keys
-    /// written, which is the only part of them the deletes care about, along with the other columns of any unique
-    /// index that holds one of them. Their own type's deletes ran first (children before parents), so such an index
+    /// written, which is the only part of them the deletes care about, along with every column of a unique index that
+    /// holds one of them, and of a unique index that holds one of those, and so on. Their own type's deletes ran first (children before parents), so such an index
     /// can take a value one of those deletes freed. The rest of the row waits for the upserts, because a unique value
     /// may only be free once every delete is done.
     /// </summary>
@@ -336,19 +336,26 @@ internal class FastProjection
             .Select(fk => fk.Properties[0])
             .ToList();
 
-        // Foreign keys to other projected rows, self references included. The SnapshotId shadow FK points at the
-        // snapshot table, which a projected write never deletes from.
+        // Foreign keys to other projected rows, self references included, that a parent's delete would act on.
+        // ON DELETE SET NULL leaves the row and the rows below it in place, and the upsert writes its final value.
+        // The SnapshotId shadow FK points at the snapshot table, which a projected write never deletes from.
         var parentForeignKeys = entityType.GetForeignKeys()
-            .Where(fk => fk.Properties.All(p => p.Name != ObjectSnapshot.ShadowRefName && !pkPropertyNames.Contains(p.Name)))
+            .Where(fk => fk.DeleteBehavior != DeleteBehavior.SetNull
+                && fk.Properties.All(p => p.Name != ObjectSnapshot.ShadowRefName && !pkPropertyNames.Contains(p.Name)))
             .ToList();
-        var foreignKeyProperties = parentForeignKeys.SelectMany(fk => fk.Properties).ToHashSet();
-        // A unique index over a foreign key and other columns is checked against the whole row, so a re-parent that
-        // wrote only the foreign key could pair it with a value the upsert is about to change and collide.
-        var reparentProperties = entityType.GetIndexes()
-            .Where(index => index.IsUnique && index.Properties.Any(foreignKeyProperties.Contains))
-            .SelectMany(index => index.Properties)
-            .Concat(foreignKeyProperties)
-            .ToHashSet();
+        // A unique index is checked against the whole row, so a re-parent that wrote only the foreign keys could pair
+        // them with a value the upsert is about to change and collide. So it also writes every column of a unique
+        // index that holds a column it writes, until no index adds one.
+        var reparentProperties = parentForeignKeys.SelectMany(fk => fk.Properties).ToHashSet();
+        var uniqueIndexes = entityType.GetIndexes().Where(index => index.IsUnique).ToList();
+        bool added;
+        do
+        {
+            added = false;
+            foreach (var index in uniqueIndexes.Where(index => index.Properties.Any(reparentProperties.Contains)))
+                foreach (var property in index.Properties)
+                    added |= reparentProperties.Add(property);
+        } while (added);
         var reparentColumns = columns
             .Where(c => !c.IsPrimaryKey && reparentProperties.Contains(c.Property))
             .ToList();

@@ -135,9 +135,10 @@ internal class FastProjection
     /// point at that parent when its row goes. With ON DELETE CASCADE the database then deletes the row and every row
     /// below it, and the upserts only bring back the rows that are in this batch. So before the rows of
     /// <paramref name="parentType"/> go, the live rows of each type with a foreign key to it get their foreign keys
-    /// written, which is the only part of them the deletes care about. Their own type's deletes ran first (children
-    /// before parents), so a unique index over foreign keys can take a value one of those deletes freed. The rest of
-    /// the row waits for the upserts, because a unique value may only be free once every delete is done.
+    /// written, which is the only part of them the deletes care about, along with the other columns of any unique
+    /// index that holds one of them. Their own type's deletes ran first (children before parents), so such an index
+    /// can take a value one of those deletes freed. The rest of the row waits for the upserts, because a unique value
+    /// may only be free once every delete is done.
     /// </summary>
     /// <param name="reparentedTypes">the types written this way earlier in the batch; their foreign keys are final</param>
     private async Task ReparentRowsOfDeletedParentsAsync(
@@ -160,7 +161,7 @@ internal class FastProjection
             if (reparentedTypes.Count == 0) await DeferForeignKeysAsync(connection, transaction);
             reparentedTypes.Add(type);
 
-            await ExecutePerRowAsync(connection, transaction, info.ReparentSql, [info.PrimaryKey, .. info.ForeignKeyColumns], live);
+            await ExecutePerRowAsync(connection, transaction, info.ReparentSql, [info.PrimaryKey, .. info.ReparentColumns], live);
         }
     }
 
@@ -340,8 +341,16 @@ internal class FastProjection
         var parentForeignKeys = entityType.GetForeignKeys()
             .Where(fk => fk.Properties.All(p => p.Name != ObjectSnapshot.ShadowRefName && !pkPropertyNames.Contains(p.Name)))
             .ToList();
-        var foreignKeyColumns = columns
-            .Where(c => parentForeignKeys.Any(fk => fk.Properties.Contains(c.Property)))
+        var foreignKeyProperties = parentForeignKeys.SelectMany(fk => fk.Properties).ToHashSet();
+        // A unique index over a foreign key and other columns is checked against the whole row, so a re-parent that
+        // wrote only the foreign key could pair it with a value the upsert is about to change and collide.
+        var reparentProperties = entityType.GetIndexes()
+            .Where(index => index.IsUnique && index.Properties.Any(foreignKeyProperties.Contains))
+            .SelectMany(index => index.Properties)
+            .Concat(foreignKeyProperties)
+            .ToHashSet();
+        var reparentColumns = columns
+            .Where(c => !c.IsPrimaryKey && reparentProperties.Contains(c.Property))
             .ToList();
         var parentTypes = parentForeignKeys.Select(fk => fk.PrincipalEntityType.ClrType).ToHashSet();
 
@@ -358,12 +367,12 @@ internal class FastProjection
             columns,
             pk,
             selfReferenceProperties,
-            foreignKeyColumns,
+            reparentColumns,
             parentTypes,
             // @p0 is the primary key, as in DeleteSql
-            ReparentSql: foreignKeyColumns.Count == 0
+            ReparentSql: reparentColumns.Count == 0
                 ? null
-                : $"UPDATE {delimitedTable} SET {string.Join(",", foreignKeyColumns.Select((c, i) => $"{c.DelimitedName}=@p{i + 1}"))} WHERE {pk.DelimitedName}=@p0;",
+                : $"UPDATE {delimitedTable} SET {string.Join(",", reparentColumns.Select((c, i) => $"{c.DelimitedName}=@p{i + 1}"))} WHERE {pk.DelimitedName}=@p0;",
             InsertSql: $"INSERT INTO {delimitedTable} ({columnList}) VALUES ({parameterList}) {onConflict};",
             DeleteSql: $"DELETE FROM {delimitedTable} WHERE {pk.DelimitedName}=@p0;");
     }
@@ -408,7 +417,7 @@ internal class FastProjection
         IReadOnlyList<ColumnInfo> Columns,
         ColumnInfo PrimaryKey,
         IReadOnlyList<IProperty> SelfReferenceProperties,
-        IReadOnlyList<ColumnInfo> ForeignKeyColumns,
+        IReadOnlyList<ColumnInfo> ReparentColumns,
         IReadOnlySet<Type> ParentTypes,
         string? ReparentSql,
         string InsertSql,

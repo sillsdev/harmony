@@ -318,22 +318,14 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
                 s.CommitId,
                 s.IsRoot,
                 s.Commit.HybridDateTime,
-                s.Commit.Hash,
                 s.EntityIsDeleted))
             .AsNoTracking()
             .AsAsyncEnumerable();
         return snapshots;
     }
 
-    public async Task<Commit?> FindCommitByHash(string hash)
-    {
-        return await Commits.SingleOrDefaultAsync(c => c.Hash == hash);
-    }
-
     public async Task<Commit?> FindPreviousCommit(Commit commit)
     {
-        //can't trust the parentHash actually, so we can't do this.
-        // if (!string.IsNullOrWhiteSpace(commit.ParentHash)) return await FindCommitByHash(commit.ParentHash);
         return await Commits.WhereBefore(commit)
             .DefaultOrderDescending()
             .AsNoTracking()
@@ -510,8 +502,8 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     public Task<ReplayWindow> AddCommit(Commit commit) => AddCommits([commit]);
 
     /// <summary>
-    /// Adds commits to the database. If any of the new commits were authored before any commits that
-    /// are already in the database, then history will be rewritten by updating those commit hashes.
+    /// Adds commits to the database. New commits may be authored before commits already in the database; the
+    /// returned window then reaches back far enough to replay the later commits on top of them.
     /// </summary>
     /// <returns>what the caller must replay to bring the snapshots back in line</returns>
     public async Task<ReplayWindow> AddCommits(IEnumerable<Commit> commits)
@@ -519,25 +511,12 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
         var newCommits = commits as IReadOnlyCollection<Commit> ?? commits.ToArray();
         if (newCommits.Count == 0) return new ReplayWindow(null, []);
         //resolving the resume point before loading is what keeps this to one query: the window always reaches
-        //back past the oldest added commit, so it covers the commits needing a rehash too
+        //back past the oldest added commit, so it covers every commit that needs replaying
         var resumeFrom = await FindCheckpointBefore(newCommits.MinBy(c => c.CompareKey)!);
         var commitsToApply = (await GetCommitsAfter(resumeFrom)).UnionBy(newCommits, c => c.Id).ToSortedSet();
-        //we're inserting commits in the past/rewriting history, so we need to update the previous commit hashes
-        //(We unnecessarily rehash any non-new commits that come after the resume checkpoint. That's ok)
-        UpdateCommitHashes(commitsToApply, resumeFrom?.Commit);
         _dbContext.AddRange(newCommits);
         await _dbContext.SaveChangesAsync();
         return new ReplayWindow(resumeFrom, commitsToApply);
-    }
-
-    private void UpdateCommitHashes(SortedSet<Commit> commits, Commit? parentCommit)
-    {
-        var previousCommitHash = parentCommit?.Hash ?? CommitBase.NullParentHash;
-        foreach (var commit in commits)
-        {
-            commit.SetParentHash(previousCommitHash);
-            previousCommitHash = commit.Hash;
-        }
     }
 
     public HybridDateTime? GetLatestDateTime()

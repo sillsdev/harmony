@@ -153,7 +153,6 @@ public class CustomObjectAdapterTests
             .AddDbContext<MyDbContext>(builder => builder.UseSqlite(dbFile.ConnectionString))
             .AddCrdtData<MyDbContext>(config =>
             {
-                config.AlwaysValidateCommits = true;
                 config.ModelVersionBuilder.Add(0, "Before model versions", v => v
                     .Change<CreateMyClassChange>()
                     .Change<CreateMyClass2Change>());

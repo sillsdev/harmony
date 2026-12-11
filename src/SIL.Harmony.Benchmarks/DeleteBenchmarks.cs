@@ -26,7 +26,7 @@ public class DeleteBenchmarks
     [GlobalSetup]
     public void GlobalSetup()
     {
-        _template = new DataModelTestBase(alwaysValidate: false, performanceTest: true);
+        _template = new DataModelTestBase(performanceTest: true);
         var clientId = Guid.NewGuid();
         _wordIds = Enumerable.Range(0, WordCount).Select(_ => Guid.NewGuid()).ToArray();
         var creates = _wordIds.Select((wordId, i) =>
@@ -51,7 +51,7 @@ public class DeleteBenchmarks
     [IterationSetup]
     public void IterationSetup()
     {
-        _model = _template.ForkDatabase(alwaysValidate: false);
+        _model = _template.ForkDatabase();
         _next = 0;
     }
 

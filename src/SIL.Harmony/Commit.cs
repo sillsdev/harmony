@@ -7,24 +7,14 @@ namespace SIL.Harmony;
 public class Commit : CommitBase<IChange>
 {
     [JsonConstructor]
-    protected Commit(Guid id, string hash, string parentHash, HybridDateTime hybridDateTime) : base(id,
-        hybridDateTime)
+    protected Commit(Guid id, HybridDateTime hybridDateTime) : base(id, hybridDateTime)
     {
-        Hash = hash;
-        ParentHash = parentHash;
     }
 
     internal Commit(Guid id) : base(id)
     {
-        Hash = GenerateHash(NullParentHash);
-        ParentHash = NullParentHash;
     }
 
-    public void SetParentHash(string parentHash)
-    {
-        Hash = GenerateHash(parentHash);
-        ParentHash = parentHash;
-    }
     internal Commit() : this(Guid.NewGuid())
     {
 
@@ -32,12 +22,6 @@ public class Commit : CommitBase<IChange>
 
     [JsonIgnore]
     public List<ObjectSnapshot> Snapshots { get; init; } = [];
-
-    [JsonIgnore]
-    public string Hash { get; private set; }
-
-    [JsonIgnore]
-    public string ParentHash { get; private set; }
 
     /// <summary>
     /// All entity snapshots are complete as of this commit i.e. it is a safe point to start a replay from.

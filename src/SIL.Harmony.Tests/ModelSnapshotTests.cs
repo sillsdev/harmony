@@ -13,7 +13,6 @@ public class ModelSnapshotTests : DataModelTestBase
         snapshot.Snapshots.Should().BeEmpty();
         snapshot.LastChange.Should().BeNull();
         snapshot.LastCommitId.Should().BeNull();
-        snapshot.LastCommitHash.Should().BeNull();
     }
 
     [Fact]

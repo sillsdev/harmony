@@ -1,4 +1,3 @@
-using System.IO.Hashing;
 using System.Text.Json.Serialization;
 
 namespace SIL.Harmony.Core;
@@ -9,7 +8,6 @@ namespace SIL.Harmony.Core;
 /// </summary>
 public abstract class CommitBase : IComparable<CommitBase>
 {
-    public const string NullParentHash = "0000";
     [JsonConstructor]
     protected internal CommitBase(Guid id, HybridDateTime hybridDateTime)
     {
@@ -27,17 +25,6 @@ public abstract class CommitBase : IComparable<CommitBase>
     public required HybridDateTime HybridDateTime { get; init; }
     public DateTimeOffset DateTime => HybridDateTime.DateTime;
     public CommitMetadata Metadata { get; init; } = new();
-
-
-    public string GenerateHash(string parentHash)
-    {
-        var idBytes = Id.ToByteArray();
-        var parentHashBytes = Convert.FromHexString(parentHash);
-        Span<byte> hashBytes = stackalloc byte[idBytes.Length + parentHashBytes.Length];
-        idBytes.AsSpan().CopyTo(hashBytes);
-        parentHashBytes.AsSpan().CopyTo(hashBytes[idBytes.Length..]);
-        return Convert.ToHexString(XxHash64.Hash(hashBytes));
-    }
 
     public required Guid ClientId { get; init; }
 

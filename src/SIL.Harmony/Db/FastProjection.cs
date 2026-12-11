@@ -105,8 +105,9 @@ internal class FastProjection
             .ToDictionary(g => g.Key, g => g.ToList());
         var orderedTypes = OrderTypesByDependency(dbContext.Model, byType.Keys);
 
-        // a row the batch moves off a parent the batch deletes still points at it until its own upsert
-        if (latest.Values.Any(s => s.EntityIsDeleted)) await DeferForeignKeyChecks(dbContext);
+        // a row the batch moves off a parent the batch deletes still points at it until its own upsert, and rows that
+        // point at each other have no order that satisfies an immediate check
+        await DeferForeignKeyChecks(dbContext);
 
         // deletes first (like the slow path) so a unique value can be freed and re-inserted within the same batch
         for (var i = orderedTypes.Count - 1; i >= 0; i--)
@@ -142,7 +143,7 @@ internal class FastProjection
     /// <summary>
     /// Topologically orders same-type rows by their self-referencing FK so a referenced row is
     /// upserted before the row that points at it. Cyclic self-references (which cannot be ordered)
-    /// are left in their original relative order and may still fail the FK check.
+    /// are left in their original relative order; the deferred check covers them.
     /// </summary>
     private static List<ObjectSnapshot> OrderRowsBySelfReference(ProjectedTableInfo info, List<ObjectSnapshot> rows)
     {

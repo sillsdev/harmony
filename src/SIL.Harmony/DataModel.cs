@@ -14,10 +14,6 @@ public record SyncResults(Commit[] MissingFromLocal, Commit[] MissingFromRemote,
 
 public class DataModel : ISyncable, IAsyncDisposable
 {
-    /// <summary>
-    /// after adding any commit validate the commit history, not great for performance but good for testing.
-    /// </summary>
-
     private readonly CrdtRepositoryFactory _crdtRepositoryFactory;
     private readonly JsonSerializerOptions _serializerOptions;
     private readonly IHybridDateTimeProvider _timeProvider;

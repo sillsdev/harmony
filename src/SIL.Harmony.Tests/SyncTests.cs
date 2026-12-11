@@ -47,7 +47,7 @@ public class SyncTests : IAsyncLifetime
         _client2.DbContext.Snapshots.Should().NotBeEmpty();
         var client1Snapshot = await _client1.DataModel.GetProjectSnapshot();
         var client2Snapshot = await _client2.DataModel.GetProjectSnapshot();
-        client1Snapshot.LastCommitId.Should().Be(client2Snapshot.LastCommitId);
+        (await _client1.DataModel.GetSyncState()).Should().BeEquivalentTo(await _client2.DataModel.GetSyncState());
         var client2Entity1 = await _client2.DataModel.GetBySnapshotId<Word>(client2Snapshot.Snapshots[entity1Id].Id);
         client2Entity1.Text.Should().Be("entity1");
         var client1Entity2 = await _client1.DataModel.GetBySnapshotId<Word>(client1Snapshot.Snapshots[entity2Id].Id);
@@ -169,9 +169,7 @@ public class SyncTests : IAsyncLifetime
         client1Value.Should().Be(client2Value, "concurrent edits must converge to a single deterministic winner");
         client1Value.Should().BeOneOf("from client1", "from client2");
 
-        var client1Snapshot = await _client1.DataModel.GetProjectSnapshot();
-        var client2Snapshot = await _client2.DataModel.GetProjectSnapshot();
-        client1Snapshot.LastCommitId.Should().Be(client2Snapshot.LastCommitId);
+        (await _client1.DataModel.GetSyncState()).Should().BeEquivalentTo(await _client2.DataModel.GetSyncState());
     }
 
     [Fact]
@@ -204,9 +202,7 @@ public class SyncTests : IAsyncLifetime
         secondSync.MissingFromLocal.Should().BeEmpty("both replicas are already converged");
         secondSync.MissingFromRemote.Should().BeEmpty("both replicas are already converged");
 
-        var client1Snapshot = await _client1.DataModel.GetProjectSnapshot();
-        var client2Snapshot = await _client2.DataModel.GetProjectSnapshot();
-        client1Snapshot.LastCommitId.Should().Be(client2Snapshot.LastCommitId);
+        (await _client1.DataModel.GetSyncState()).Should().BeEquivalentTo(await _client2.DataModel.GetSyncState());
     }
 
     [Fact]

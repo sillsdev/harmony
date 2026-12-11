@@ -77,7 +77,6 @@ public class DataModelPerformanceTests(ITestOutputHelper output)
     [Fact]
     public async Task SimpleAddChangePerformanceTest()
     {
-        //disable validation because it's slow
         var dataModelTest = new DataModelTestBase(performanceTest: true);
         // warmup the code, this causes jit to run and keeps our actual test below consistent
         await dataModelTest.WriteNextChange(dataModelTest.SetWord(Guid.NewGuid(), "entity 0"));
@@ -109,7 +108,6 @@ public class DataModelPerformanceTests(ITestOutputHelper output)
     [InlineData(500)]
     public async Task SimpleAddCountChangesPerformanceTest(int count)
     {
-        //disable validation because it's slow
         var dataModelTest = new DataModelTestBase(performanceTest: true);
         // warmup the code, this causes jit to run and keeps our actual test below consistent
         await MeasureTime(() => dataModelTest.WriteNextChange(GetChanges(dataModelTest, count)).AsTask());

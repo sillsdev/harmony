@@ -17,7 +17,6 @@ public class Commit : CommitBase<IChange>
 
     internal Commit() : this(Guid.NewGuid())
     {
-
     }
 
     [JsonIgnore]

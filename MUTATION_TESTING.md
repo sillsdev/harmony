@@ -30,7 +30,7 @@ Treat survivors as hints, not a target score:
 - Write a test only when the survivor shows real behavior that no test checks (a missing guard test, a value that is not compared, a branch that no test reaches).
 - Skip equivalent mutants (the change does not alter behavior) and mutants in code that exists only to simulate something in tests.
 - Name each new test after the behavior it protects, not the mutant it kills.
-- Before you write a test, find out why the mutant survived. Some code has no effect.
+- Before you write a test, find out why the mutant survived.
 
 ## Proving a new test closes the gap
 

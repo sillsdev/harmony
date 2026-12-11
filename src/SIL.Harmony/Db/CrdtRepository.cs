@@ -501,22 +501,15 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="AddCommits"/>
     public Task<ReplayWindow> AddCommit(Commit commit) => AddCommits([commit]);
 
-    /// <summary>
-    /// Adds commits to the database. New commits may be authored before commits already in the database; the
-    /// returned window then reaches back far enough to replay the later commits on top of them.
-    /// </summary>
-    /// <returns>what the caller must replay to bring the snapshots back in line</returns>
+    /// <summary>Adds commits to the database.</summary>
+    /// <returns>what the caller must replay to bring the snapshots back in line: it reaches back past the oldest new commit</returns>
     public async Task<ReplayWindow> AddCommits(IEnumerable<Commit> commits)
     {
         var newCommits = commits as IReadOnlyCollection<Commit> ?? commits.ToArray();
         if (newCommits.Count == 0) return new ReplayWindow(null, []);
-        //resolving the resume point before loading is what keeps this to one query: the window always reaches
-        //back past the oldest added commit, so it covers every commit that needs replaying
-        var resumeFrom = await FindCheckpointBefore(newCommits.MinBy(c => c.CompareKey)!);
-        var commitsToApply = (await GetCommitsAfter(resumeFrom)).UnionBy(newCommits, c => c.Id).ToSortedSet();
         _dbContext.AddRange(newCommits);
         await _dbContext.SaveChangesAsync();
-        return new ReplayWindow(resumeFrom, commitsToApply);
+        return await ReplayWindowFrom(newCommits.MinBy(c => c.CompareKey)!);
     }
 
     public HybridDateTime? GetLatestDateTime()

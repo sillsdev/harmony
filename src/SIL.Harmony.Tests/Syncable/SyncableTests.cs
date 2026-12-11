@@ -257,7 +257,7 @@ public class SyncableTests
 
         var client1Snapshot = await local.ReadModel.GetProjectSnapshot();
         var client2Snapshot = await remote.ReadModel.GetProjectSnapshot();
-        client1Snapshot.LastCommitId.Should().Be(client2Snapshot.LastCommitId);
+        (await local.Syncable.GetSyncState()).Should().BeEquivalentTo(await remote.Syncable.GetSyncState());
         var client2Entity1 = await remote.ReadModel.GetBySnapshotId<Word>(client2Snapshot.Snapshots[entity1Id].Id);
         client2Entity1.Text.Should().Be("entity1");
         var client1Entity2 = await local.ReadModel.GetBySnapshotId<Word>(client1Snapshot.Snapshots[entity2Id].Id);

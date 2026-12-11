@@ -125,6 +125,22 @@ public class ProjectionOrderTests() : DataModelTestBase(configure: services => s
     }
 
     [Fact]
+    public async Task TwoNewRowsThatPointAtEachOtherProjectInOneBatch()
+    {
+        //an empty project replays from nothing, which defers the checks whatever the batch holds
+        await WriteNextChange(SetTag(Guid.NewGuid(), "tag"));
+        await AddCommitsViaSync([
+            NextCommit(SetWord(_oldWord, "hot")),
+            NextCommit(SetWord(_newWord, "cold")),
+            NextCommit(new SetAntonymReferenceChange(_oldWord, _newWord)),
+            NextCommit(new SetAntonymReferenceChange(_newWord, _oldWord)),
+        ]);
+
+        (await ProjectedWord(_oldWord))!.AntonymId.Should().Be(_newWord);
+        (await ProjectedWord(_newWord))!.AntonymId.Should().Be(_oldWord);
+    }
+
+    [Fact]
     public async Task RegenerateEmptiesTablesThatPointAtEachOther()
     {
         var tag = Guid.NewGuid();

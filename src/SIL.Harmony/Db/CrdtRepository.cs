@@ -210,8 +210,8 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     {
         if (_crdtConfig.Value.EnableProjectedTables)
         {
-            //dependents first: ExecuteDelete never sees EF's client side fixup, so only a database level cascade
-            //saves a table deleted before the rows pointing at it. The insert order is principals first, so reverse it
+            //dependents first, and deferred for a cycle between tables, which no order can empty
+            await FastProjection.DeferForeignKeyChecks(_dbContext);
             var orderedTypes = FastProjection.OrderTypesByDependency(_dbContext.Model, _crdtConfig.Value.ObjectTypes);
             orderedTypes.Reverse();
             foreach (var objectType in orderedTypes)

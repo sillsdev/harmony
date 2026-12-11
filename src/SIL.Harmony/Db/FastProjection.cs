@@ -99,82 +99,36 @@ internal class FastProjection
         var transaction = dbContext.Database.CurrentTransaction!.GetDbTransaction();
         var sqlHelper = dbContext.Database.GetService<ISqlGenerationHelper>();
 
-        // 3. group by projected CLR type and order the types so FK parents are written first
         var byType = latest.Values
             .GroupBy(s => s.Entity.DbObject.GetType())
             .ToDictionary(g => g.Key, g => g.ToList());
-        var orderedTypes = OrderTypesByDependency(dbContext.Model, byType.Keys);
 
-        // a row the batch moves off a parent the batch deletes still points at it until its own upsert, and rows that
-        // point at each other have no order that satisfies an immediate check
         await DeferForeignKeyChecks(dbContext);
 
         // deletes first (like the slow path) so a unique value can be freed and re-inserted within the same batch
-        for (var i = orderedTypes.Count - 1; i >= 0; i--)
+        foreach (var (type, snapshots) in byType)
         {
-            var deleted = byType[orderedTypes[i]].Where(s => s.EntityIsDeleted).ToList();
+            var deleted = snapshots.Where(s => s.EntityIsDeleted).ToList();
             if (deleted.Count == 0) continue;
-            var info = GetTableInfo(dbContext, orderedTypes[i], sqlHelper);
-            await DeletePerQueryAsync(connection, transaction, info, deleted);
+            await DeletePerQueryAsync(connection, transaction, GetTableInfo(dbContext, type, sqlHelper), deleted);
         }
 
-        // upserts: parents first
-        foreach (var type in orderedTypes)
+        foreach (var (type, snapshots) in byType)
         {
-            var live = byType[type].Where(s => !s.EntityIsDeleted).ToList();
+            var live = snapshots.Where(s => !s.EntityIsDeleted).ToList();
             if (live.Count == 0) continue;
-            var info = GetTableInfo(dbContext, type, sqlHelper);
-            // within a single type's batch, order rows so a row referenced by another row's
-            // self-FK (e.g. Word.AntonymId -> Word.Id) is inserted before the referencing row.
-            live = OrderRowsBySelfReference(info, live);
-            await UpsertPerQueryAsync(connection, transaction, info, live);
+            await UpsertPerQueryAsync(connection, transaction, GetTableInfo(dbContext, type, sqlHelper), live);
         }
     }
 
     /// <summary>
-    /// Holds foreign key checks until the commit. SQLite turns this off again at the commit or rollback; turning it off
-    /// by hand would drop the violations counted while it was on.
+    /// Rows are written in no particular order, and a row the batch moves off a parent the batch deletes still points
+    /// at it until its own upsert, so foreign keys are only checked at the commit. SQLite turns this off again at the
+    /// commit or rollback; turning it off by hand would drop the violations counted while it was on.
     /// </summary>
     internal static async Task DeferForeignKeyChecks(ICrdtDbContext dbContext)
     {
         await dbContext.Database.ExecuteSqlRawAsync("PRAGMA defer_foreign_keys = ON;");
-    }
-
-    /// <summary>
-    /// Topologically orders same-type rows by their self-referencing FK so a referenced row is
-    /// upserted before the row that points at it. Cyclic self-references (which cannot be ordered)
-    /// are left in their original relative order; the deferred check covers them.
-    /// </summary>
-    private static List<ObjectSnapshot> OrderRowsBySelfReference(ProjectedTableInfo info, List<ObjectSnapshot> rows)
-    {
-        if (info.SelfReferenceProperties.Count == 0 || rows.Count < 2) return rows;
-
-        var byKey = new Dictionary<object, ObjectSnapshot>(rows.Count);
-        foreach (var row in rows)
-        {
-            var key = GetClrValue(info.PrimaryKey.Property, row.Entity.DbObject);
-            if (key is not null) byKey[key] = row;
-        }
-
-        var ordered = new List<ObjectSnapshot>(rows.Count);
-        var visited = new HashSet<ObjectSnapshot>();
-
-        void Visit(ObjectSnapshot row)
-        {
-            if (!visited.Add(row)) return; // also breaks self-reference cycles
-            var dbObject = row.Entity.DbObject;
-            foreach (var selfRef in info.SelfReferenceProperties)
-            {
-                var reference = GetClrValue(selfRef, dbObject);
-                if (reference is null) continue;
-                if (byKey.TryGetValue(reference, out var principal) && !ReferenceEquals(principal, row))
-                    Visit(principal);
-            }
-            ordered.Add(row);
-        }
-
-        foreach (var row in rows) Visit(row);
-        return ordered;
     }
 
     private static async Task UpsertPerQueryAsync(
@@ -292,16 +246,6 @@ internal class FastProjection
             throw new NotSupportedException($"Fast projection requires a single-column primary key for {clrType.Name}");
         var pk = pkColumns[0];
 
-        // Self-referencing FKs whose principal key is this table's primary key (e.g. Word.AntonymId
-        // -> Word.Id). Their dependent value can be compared to another row's PK to order inserts.
-        var primaryKey = entityType.FindPrimaryKey();
-        var selfReferenceProperties = entityType.GetForeignKeys()
-            .Where(fk => fk.PrincipalEntityType == entityType
-                && fk.PrincipalKey == primaryKey
-                && fk.Properties.Count == 1)
-            .Select(fk => fk.Properties[0])
-            .ToList();
-
         var delimitedTable = sqlHelper.DelimitIdentifier(tableName, schema);
         var columnList = string.Join(",", columns.Select(c => c.DelimitedName));
         var parameterList = string.Join(",", columns.Select((_, i) => "@p" + i));
@@ -314,38 +258,8 @@ internal class FastProjection
         return new ProjectedTableInfo(
             columns,
             pk,
-            selfReferenceProperties,
             InsertSql: $"INSERT INTO {delimitedTable} ({columnList}) VALUES ({parameterList}) {onConflict};",
             DeleteSql: $"DELETE FROM {delimitedTable} WHERE {pk.DelimitedName}=@p0;");
-    }
-
-    /// <summary>
-    /// Post-order DFS over FK edges so principal (parent) types come before dependents. Self
-    /// references and FKs to non-projected types (e.g. the SnapshotId FK to Snapshots) are ignored.
-    /// </summary>
-    internal static List<Type> OrderTypesByDependency(IModel model, IEnumerable<Type> types)
-    {
-        var typeSet = types.ToHashSet();
-        var ordered = new List<Type>(typeSet.Count);
-        var visited = new HashSet<Type>();
-
-        void Visit(Type type)
-        {
-            if (!visited.Add(type)) return;
-            var entityType = model.FindEntityType(type);
-            if (entityType is not null)
-            {
-                foreach (var fk in entityType.GetForeignKeys())
-                {
-                    var principal = fk.PrincipalEntityType.ClrType;
-                    if (principal != type && typeSet.Contains(principal)) Visit(principal);
-                }
-            }
-            ordered.Add(type);
-        }
-
-        foreach (var type in typeSet) Visit(type);
-        return ordered;
     }
 
     internal sealed record ColumnInfo(
@@ -358,7 +272,6 @@ internal class FastProjection
     internal sealed record ProjectedTableInfo(
         IReadOnlyList<ColumnInfo> Columns,
         ColumnInfo PrimaryKey,
-        IReadOnlyList<IProperty> SelfReferenceProperties,
         string InsertSql,
         string DeleteSql);
 }

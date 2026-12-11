@@ -163,6 +163,12 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
 
     public bool IsInTransaction => _dbContext.Database.CurrentTransaction is not null;
 
+    /// <inheritdoc cref="DeferredForeignKeys"/>
+    public Task CommitAsync(IDbContextTransaction transaction)
+    {
+        return DeferredForeignKeys.CommitAsync(_dbContext, transaction);
+    }
+
 
     public async Task<bool> HasCommit(Guid commitId)
     {

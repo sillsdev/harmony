@@ -53,7 +53,7 @@ internal class FastProjection
                 }
             }
 
-            if (ownTransaction is not null) await ownTransaction.CommitAsync();
+            if (ownTransaction is not null) await DeferredForeignKeys.CommitAsync(dbContext, ownTransaction);
         }
         finally
         {

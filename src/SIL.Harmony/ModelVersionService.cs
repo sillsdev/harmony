@@ -68,7 +68,7 @@ internal class ModelVersionService(
         }
 
         await repo.SetLocalState(StoredModelVersions.LocalStateKey, StoredModelVersions.From(current));
-        await transaction.CommitAsync();
+        await repo.CommitAsync(transaction);
         return new ModelVersionReconcileResult(storedVersion, currentVersion, fullRegeneration, oldestInvalidated);
     }
 

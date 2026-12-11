@@ -85,7 +85,7 @@ public class DataModel : ISyncable, IAsyncDisposable
         var replayWindow = await repo.AddCommits(commits);
         await UpdateSnapshots(repo, replayWindow, ReplayPolicy.StrictFor(commits));
         if (AlwaysValidate) await ValidateCommits(repo);
-        await transaction.CommitAsync();
+        await repo.CommitAsync(transaction);
     }
 
     /// <inheritdoc cref="AddChange"/>
@@ -125,7 +125,7 @@ public class DataModel : ISyncable, IAsyncDisposable
         if (AlwaysValidate) await ValidateCommits(repo);
 
 
-        if (transaction is not null) await transaction.CommitAsync();
+        if (transaction is not null) await repo.CommitAsync(transaction);
     }
 
     internal static ChangeEntity<IChange> ToChangeEntity(IChange change, int index, Guid commitId, HarmonyConfig config)
@@ -161,7 +161,7 @@ public class DataModel : ISyncable, IAsyncDisposable
                 replayWindow = await repo.AddCommits(newCommits);
                 await UpdateSnapshots(repo, replayWindow, ReplayPolicy.Lenient);
                 if (AlwaysValidate) await ValidateCommits(repo);
-                await transaction.CommitAsync();
+                await repo.CommitAsync(transaction);
             }
             //a window resuming from nothing rebuilt every snapshot, the first sync into an empty database is the
             //big one, since it pulls the whole project. Any later full rebuild is small, so compacting after it is cheap
@@ -234,7 +234,7 @@ public class DataModel : ISyncable, IAsyncDisposable
         await using (var transaction = await repo.BeginTransactionAsync())
         {
             await _snapshotReplay.RegenerateAll(repo);
-            await transaction.CommitAsync();
+            await repo.CommitAsync(transaction);
         }
         //every snapshot and projected row was just deleted and rewritten, so the file is mostly free pages now.
         //Still under the lock so nothing writes between the rebuild and the cleanup

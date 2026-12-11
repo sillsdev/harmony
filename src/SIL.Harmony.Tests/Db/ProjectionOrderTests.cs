@@ -103,20 +103,23 @@ public class ProjectionOrderTests() : DataModelTestBase(configure: services => s
     }
 
     [Fact]
-    public async Task ARowLeftWithoutItsParentRollsBackTheBatch()
+    public async Task ARowLeftWithoutItsParentRollsBackTheBatchAndNamesTheRow()
     {
         await WriteNextChange(SetWord(_oldWord, "old"));
         await WriteNextChange(SetWord(_newWord, "new"));
         await WriteNextChange(NewDefinition(_newWord, "a definition", "noun", definitionId: _definition));
 
         //no change of the sample points a row at a word that doesn't exist, so the database is the last check
+        var missingWord = Guid.NewGuid();
         Commit[] batch = [
-            NextCommit(new MoveDefinitionChange(_definition, Guid.NewGuid())),
+            NextCommit(new MoveDefinitionChange(_definition, missingWord)),
             NextCommit(DeleteWord(_oldWord)),
         ];
         var act = () => AddCommitsViaSync(batch);
 
-        await act.Should().ThrowAsync<SqliteException>();
+        (await act.Should().ThrowAsync<InvalidOperationException>())
+            .WithMessage($"*Definition {_definition} has WordId {missingWord}, which isn't in Word*")
+            .WithInnerException<SqliteException>();
         var batchIds = batch.Select(c => c.Id).ToArray();
         (await DbContext.Commits.AnyAsync(c => batchIds.Contains(c.Id), TestContext.Current.CancellationToken)).Should().BeFalse();
         (await DbContext.Snapshots.AnyAsync(s => batchIds.Contains(s.CommitId), TestContext.Current.CancellationToken)).Should().BeFalse();

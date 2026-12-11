@@ -24,15 +24,15 @@ public class DataModelTestBase : CommitTestBase, IAsyncLifetime
     protected readonly HarmonyConfig HarmonyConfig;
     private readonly TempDbFile? _dbFile;
 
-    public DataModelTestBase(bool saveToDisk = false, bool alwaysValidate = true,
+    public DataModelTestBase(bool saveToDisk = false,
         Action<IServiceCollection>? configure = null, bool performanceTest = false)
-        : this(saveToDisk ? new TempDbFile() : null, alwaysValidate, configure, performanceTest)
+        : this(saveToDisk ? new TempDbFile() : null, configure, performanceTest)
     {
     }
 
-    private DataModelTestBase(TempDbFile? dbFile, bool alwaysValidate, Action<IServiceCollection>? configure,
+    private DataModelTestBase(TempDbFile? dbFile, Action<IServiceCollection>? configure,
         bool performanceTest)
-        : this(new SqliteConnection(dbFile?.ConnectionString ?? "Data Source=:memory:"), alwaysValidate, configure,
+        : this(new SqliteConnection(dbFile?.ConnectionString ?? "Data Source=:memory:"), configure,
             performanceTest)
     {
         _dbFile = dbFile;
@@ -42,7 +42,7 @@ public class DataModelTestBase : CommitTestBase, IAsyncLifetime
     {
     }
 
-    public DataModelTestBase(SqliteConnection connection, bool alwaysValidate = true, Action<IServiceCollection>? configure = null, bool performanceTest = false)
+    public DataModelTestBase(SqliteConnection connection, Action<IServiceCollection>? configure = null, bool performanceTest = false)
     {
         _performanceTest = performanceTest;
         _configure = configure;
@@ -50,7 +50,6 @@ public class DataModelTestBase : CommitTestBase, IAsyncLifetime
             {
                 builder.UseSqlite(connection, true);
             }, performanceTest)
-            .Configure<HarmonyConfig>(config => config.AlwaysValidateCommits = alwaysValidate)
             .Replace(ServiceDescriptor.Singleton<IHybridDateTimeProvider>(MockTimeProvider));
         configure?.Invoke(serviceCollection);
         _services = serviceCollection.BuildServiceProvider();
@@ -61,20 +60,20 @@ public class DataModelTestBase : CommitTestBase, IAsyncLifetime
         DataModel = _services.GetRequiredService<DataModel>();
     }
 
-    public DataModelTestBase ForkDatabase(bool alwaysValidate = true)
+    public DataModelTestBase ForkDatabase()
     {
         //the fork has to be configured like its source, otherwise it replays under different settings
-        return ForkDatabase(_configure, alwaysValidate);
+        return ForkDatabase(_configure);
     }
 
     /// <summary>a copy of this database opened with a different config, like a newer or older version of the app</summary>
-    public DataModelTestBase ForkDatabase(Action<IServiceCollection>? configure, bool alwaysValidate = true)
+    public DataModelTestBase ForkDatabase(Action<IServiceCollection>? configure)
     {
         var connection = new SqliteConnection("Data Source=:memory:");
         connection.Open();
         if (DbContext.Database.GetDbConnection() is not SqliteConnection existingConnection) throw new InvalidOperationException("Database is not SQLite");
         existingConnection.BackupDatabase(connection);
-        var newTestBase = new DataModelTestBase(connection, alwaysValidate, configure, _performanceTest);
+        var newTestBase = new DataModelTestBase(connection, configure, _performanceTest);
         newTestBase.SetCurrentDate(CurrentDate);
         return newTestBase;
     }

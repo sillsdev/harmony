@@ -20,7 +20,7 @@ public class GetSyncStateBenchmarks
     [GlobalSetup]
     public void GlobalSetup()
     {
-        _model = new DataModelTestBase(alwaysValidate: false, performanceTest: true);
+        _model = new DataModelTestBase(performanceTest: true);
         var clientIds = Enumerable.Range(0, ClientCount).Select(_ => Guid.NewGuid()).ToArray();
         var commits = Enumerable.Range(0, CommitCount)
             .Select(i => BenchmarkWorkloadBuilders.NewCommit(clientIds[i % clientIds.Length], _model.NextDate()));

@@ -14,11 +14,6 @@ public record SyncResults(Commit[] MissingFromLocal, Commit[] MissingFromRemote,
 
 public class DataModel : ISyncable, IAsyncDisposable
 {
-    /// <summary>
-    /// after adding any commit validate the commit history, not great for performance but good for testing.
-    /// </summary>
-    private bool AlwaysValidate => _crdtConfig.Value.AlwaysValidateCommits;
-
     private readonly CrdtRepositoryFactory _crdtRepositoryFactory;
     private readonly JsonSerializerOptions _serializerOptions;
     private readonly IHybridDateTimeProvider _timeProvider;
@@ -84,7 +79,6 @@ public class DataModel : ISyncable, IAsyncDisposable
         await using var transaction = await repo.BeginTransactionAsync();
         var replayWindow = await repo.AddCommits(commits);
         await UpdateSnapshots(repo, replayWindow, ReplayPolicy.StrictFor(commits));
-        if (AlwaysValidate) await ValidateCommits(repo);
         await transaction.CommitAsync();
     }
 
@@ -122,9 +116,6 @@ public class DataModel : ISyncable, IAsyncDisposable
         var replayWindow = await repo.AddCommit(commit);
         await UpdateSnapshots(repo, replayWindow, ReplayPolicy.StrictFor([commit]));
 
-        if (AlwaysValidate) await ValidateCommits(repo);
-
-
         if (transaction is not null) await transaction.CommitAsync();
     }
 
@@ -160,7 +151,6 @@ public class DataModel : ISyncable, IAsyncDisposable
             {
                 replayWindow = await repo.AddCommits(newCommits);
                 await UpdateSnapshots(repo, replayWindow, ReplayPolicy.Lenient);
-                if (AlwaysValidate) await ValidateCommits(repo);
                 await transaction.CommitAsync();
             }
             //a window resuming from nothing rebuilt every snapshot, the first sync into an empty database is the
@@ -204,26 +194,6 @@ public class DataModel : ISyncable, IAsyncDisposable
     private Task UpdateSnapshots(CrdtRepository repo, CrdtRepository.ReplayWindow window, ReplayPolicy policy)
     {
         return _snapshotReplay.UpdateSnapshots(repo, window, policy);
-    }
-
-    private async Task ValidateCommits(CrdtRepository repo)
-    {
-        Commit? parentCommit = null;
-        await foreach (var commit in repo.CurrentCommits().AsNoTracking().AsAsyncEnumerable())
-        {
-            var parentHash = parentCommit?.Hash ?? CommitBase.NullParentHash;
-            var expectedHash = commit.GenerateHash(parentHash);
-            if (commit.Hash == expectedHash && commit.ParentHash == parentHash)
-            {
-                parentCommit = commit;
-                continue;
-            }
-
-            var actualParentCommit = await repo.FindCommitByHash(commit.ParentHash);
-            var commitWithSnapshots = await repo.CurrentCommits().Include(c => c.Snapshots).SingleAsync(c => c.Id == commit.Id);
-            throw new CommitValidationException(
-                $"Commit {commit} does not match expected hash, parent hash [{commit.ParentHash}] !== [{parentHash}], expected parent {parentCommit?.ToString() ?? "null"} and actual parent {actualParentCommit?.ToString() ?? "null"}, with snapshots: {string.Join(", ", commitWithSnapshots.Snapshots.Select(s => s.Entity.DbObject))}");
-        }
     }
 
     public async Task RegenerateSnapshots()

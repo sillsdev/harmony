@@ -210,11 +210,9 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     {
         if (_crdtConfig.Value.EnableProjectedTables)
         {
-            //dependents first, and deferred for a cycle between tables, which no order can empty
+            //the tables are emptied in no particular order, so a row can point at one already deleted until its own delete
             await FastProjection.DeferForeignKeyChecks(_dbContext);
-            var orderedTypes = FastProjection.OrderTypesByDependency(_dbContext.Model, _crdtConfig.Value.ObjectTypes);
-            orderedTypes.Reverse();
-            foreach (var objectType in orderedTypes)
+            foreach (var objectType in _crdtConfig.Value.ObjectTypes)
             {
                 await (Task)deleteProjectedTableMethod.MakeGenericMethod(objectType)
                     .Invoke(null, [_dbContext])!;

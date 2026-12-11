@@ -110,12 +110,16 @@ public class ProjectionOrderTests() : DataModelTestBase(configure: services => s
         await WriteNextChange(NewDefinition(_newWord, "a definition", "noun", definitionId: _definition));
 
         //no change of the sample points a row at a word that doesn't exist, so the database is the last check
-        var act = () => AddCommitsViaSync([
+        Commit[] batch = [
             NextCommit(new MoveDefinitionChange(_definition, Guid.NewGuid())),
             NextCommit(DeleteWord(_oldWord)),
-        ]);
+        ];
+        var act = () => AddCommitsViaSync(batch);
 
         await act.Should().ThrowAsync<SqliteException>();
+        var batchIds = batch.Select(c => c.Id).ToArray();
+        (await DbContext.Commits.AnyAsync(c => batchIds.Contains(c.Id), TestContext.Current.CancellationToken)).Should().BeFalse();
+        (await DbContext.Snapshots.AnyAsync(s => batchIds.Contains(s.CommitId), TestContext.Current.CancellationToken)).Should().BeFalse();
         (await ProjectedWord(_oldWord)).Should().NotBeNull();
         (await ProjectedDefinition())!.WordId.Should().Be(_newWord);
     }

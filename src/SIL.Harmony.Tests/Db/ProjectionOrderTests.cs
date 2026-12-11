@@ -9,11 +9,7 @@ using SIL.Harmony.Sample.Models;
 
 namespace SIL.Harmony.Tests.Db;
 
-/// <summary>
-/// One batch of projected writes removes rows and writes others. A row that moves away from a parent the batch
-/// removes still points at the parent when the parent's row goes, so the foreign key checks wait for the commit,
-/// by which time the row's upsert has moved it.
-/// </summary>
+/// <summary>batches of projected writes whose rows only satisfy their foreign keys once the whole batch is written</summary>
 public class ProjectionOrderTests() : DataModelTestBase(configure: services => services.Configure<HarmonyConfig>(config =>
     config.ModelVersionBuilder.Add(config.ModelVersionBuilder.Versions[^1].Number + 1, "Projection order tests", v => v
         .Change<MoveDefinitionChange>()
@@ -54,6 +50,9 @@ public class ProjectionOrderTests() : DataModelTestBase(configure: services => s
     private async Task<Example?> ProjectedExample() =>
         await DbContext.Set<Example>().AsNoTracking().SingleOrDefaultAsync(e => e.Id == _example, TestContext.Current.CancellationToken);
 
+    private async Task<Word?> ProjectedWord(Guid id) =>
+        await DbContext.Set<Word>().AsNoTracking().SingleOrDefaultAsync(w => w.Id == id, TestContext.Current.CancellationToken);
+
     private async Task<Definition?> ProjectedDefinition() =>
         await DbContext.Set<Definition>().AsNoTracking().SingleOrDefaultAsync(d => d.Id == _definition, TestContext.Current.CancellationToken);
 
@@ -73,6 +72,7 @@ public class ProjectionOrderTests() : DataModelTestBase(configure: services => s
         batch.Add(NextCommit(DeleteWord(_oldWord)));
         await AddCommitsViaSync(batch);
 
+        (await ProjectedWord(_oldWord)).Should().BeNull();
         (await ProjectedDefinition())!.WordId.Should().Be(_newWord);
         (await ProjectedExample()).Should().NotBeNull("its definition moved to another word in the batch that deleted the old word");
     }
@@ -102,9 +102,8 @@ public class ProjectionOrderTests() : DataModelTestBase(configure: services => s
         wordTag.WordId.Should().Be(_newWord);
     }
 
-    /// <summary>deferring the checks for a moved row must not let a row that points at no parent commit</summary>
     [Fact]
-    public async Task ARowLeftWithoutItsParentStillFailsABatchThatDefersTheChecks()
+    public async Task ARowLeftWithoutItsParentRollsBackTheBatch()
     {
         await WriteNextChange(SetWord(_oldWord, "old"));
         await WriteNextChange(SetWord(_newWord, "new"));
@@ -117,6 +116,28 @@ public class ProjectionOrderTests() : DataModelTestBase(configure: services => s
         ]);
 
         await act.Should().ThrowAsync<SqliteException>();
+        (await ProjectedWord(_oldWord)).Should().NotBeNull();
+        (await ProjectedDefinition())!.WordId.Should().Be(_newWord);
+    }
+
+    [Fact]
+    public async Task RegenerateEmptiesTablesThatPointAtEachOther()
+    {
+        var tag = Guid.NewGuid();
+        await WriteNextChange(SetWord(_oldWord, "hot"));
+        await WriteNextChange(SetWord(_newWord, "cold"));
+        await WriteNextChange(new SetAntonymReferenceChange(_oldWord, _newWord));
+        await WriteNextChange(new SetAntonymReferenceChange(_newWord, _oldWord));
+        await WriteNextChange(NewDefinition(_oldWord, "a definition", "noun", definitionId: _definition));
+        await WriteNextChange(NewExampleChange.FromString(_definition, "an example", _example));
+        await WriteNextChange(SetTag(tag, "tag"));
+        await WriteNextChange(TagWord(_oldWord, tag));
+
+        await DataModel.RegenerateSnapshots();
+
+        (await ProjectedWord(_oldWord))!.AntonymId.Should().Be(_newWord);
+        (await ProjectedExample()).Should().NotBeNull();
+        (await DbContext.Set<WordTag>().CountAsync(TestContext.Current.CancellationToken)).Should().Be(1);
     }
 
     /// <summary>the reason the deletes run before the upserts</summary>

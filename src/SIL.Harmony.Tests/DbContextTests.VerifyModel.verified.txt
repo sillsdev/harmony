@@ -217,7 +217,7 @@
     Keys: 
       Id PK
     Foreign keys: 
-      Word {'AntonymId'} -> Word {'Id'} SetNull ToPrincipal: Antonym
+      Word {'AntonymId'} -> Word {'Id'} ToPrincipal: Antonym
       Word {'SnapshotId'} -> ObjectSnapshot {'Id'} Unique SetNull
     Indexes: 
       AntonymId

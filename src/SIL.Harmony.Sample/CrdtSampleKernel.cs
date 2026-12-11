@@ -66,8 +66,6 @@ public static class CrdtSampleKernel
         config.ObjectTypeListBuilder.DefaultAdapter()
             .Add<Word>(builder =>
             {
-                //no cascades between projected tables: Harmony deletes dependents itself, and a database cascade would
-                //drop a row that moves off a parent in the same batch that deletes the parent
                 builder.HasMany(w => w.Tags)
                     .WithMany()
                     .UsingEntity<WordTag>(
@@ -76,7 +74,7 @@ public static class CrdtSampleKernel
                 builder.HasOne((w) => w.Antonym)
                     .WithMany()
                     .HasForeignKey(w => w.AntonymId)
-                    .OnDelete(DeleteBehavior.SetNull);
+                    .OnDelete(DeleteBehavior.NoAction);
             })
             .Add<Definition>(builder =>
             {

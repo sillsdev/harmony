@@ -105,21 +105,10 @@ internal class FastProjection
             .ToDictionary(g => g.Key, g => g.ToList());
         var orderedTypes = OrderTypesByDependency(dbContext.Model, byType.Keys);
 
-        // a row the batch moves off a parent the batch deletes still points at that parent until its upsert below,
-        // so the foreign key checks wait for the commit. SQLite turns this off again at the commit or rollback; turning
-        // it off by hand would discard the violations counted while it was on.
-        // An ON DELETE CASCADE foreign key between projected tables still drops such a row with its old parent:
-        // deferring only moves the check, never the action. Projected foreign keys should be NO ACTION.
-        if (latest.Values.Any(s => s.EntityIsDeleted))
-        {
-            await using var deferCommand = connection.CreateCommand();
-            deferCommand.Transaction = transaction;
-            deferCommand.CommandText = "PRAGMA defer_foreign_keys = ON;";
-            await deferCommand.ExecuteNonQueryAsync();
-        }
+        // a row the batch moves off a parent the batch deletes still points at it until its own upsert
+        if (latest.Values.Any(s => s.EntityIsDeleted)) await DeferForeignKeyChecks(dbContext);
 
-        // deletes first (like the slow path) so a unique value can be freed and re-inserted within the
-        // same batch; children before parents (reverse dependency order) to satisfy FK constraints.
+        // deletes first (like the slow path) so a unique value can be freed and re-inserted within the same batch
         for (var i = orderedTypes.Count - 1; i >= 0; i--)
         {
             var deleted = byType[orderedTypes[i]].Where(s => s.EntityIsDeleted).ToList();
@@ -139,6 +128,15 @@ internal class FastProjection
             live = OrderRowsBySelfReference(info, live);
             await UpsertPerQueryAsync(connection, transaction, info, live);
         }
+    }
+
+    /// <summary>
+    /// Holds foreign key checks until the commit. SQLite turns this off again at the commit or rollback; turning it off
+    /// by hand would drop the violations counted while it was on.
+    /// </summary>
+    internal static async Task DeferForeignKeyChecks(ICrdtDbContext dbContext)
+    {
+        await dbContext.Database.ExecuteSqlRawAsync("PRAGMA defer_foreign_keys = ON;");
     }
 
     /// <summary>

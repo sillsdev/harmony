@@ -3,6 +3,7 @@ using System.Collections.Frozen;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -14,16 +15,45 @@ using SIL.Harmony.Resource;
 
 namespace SIL.Harmony.Db;
 
-internal class CrdtRepositoryFactory(IServiceProvider serviceProvider, ICrdtDbContextFactory dbContextFactory)
+internal class CrdtRepositoryFactory(
+    IServiceProvider serviceProvider,
+    ICrdtDbContextFactory dbContextFactory,
+    IOptions<HarmonyConfig> crdtConfig)
 {
     public async Task<CrdtRepository> CreateRepository()
     {
-        return ActivatorUtilities.CreateInstance<CrdtRepository>(serviceProvider, await dbContextFactory.CreateDbContextAsync());
+        return Create(await dbContextFactory.CreateDbContextAsync());
     }
 
     public CrdtRepository CreateRepositorySync()
     {
-        return ActivatorUtilities.CreateInstance<CrdtRepository>(serviceProvider, dbContextFactory.CreateDbContext());
+        return Create(dbContextFactory.CreateDbContext());
+    }
+
+    private CrdtRepository Create(ICrdtDbContext dbContext)
+    {
+        try
+        {
+            EnsureModelIsSupported(dbContext.Model);
+        }
+        catch
+        {
+            dbContext.Dispose();
+            throw;
+        }
+        return ActivatorUtilities.CreateInstance<CrdtRepository>(serviceProvider, dbContext);
+    }
+
+    /// <summary>once per model, so a bad model fails when the project is opened rather than when a sync first writes</summary>
+    private void EnsureModelIsSupported(IModel model)
+    {
+        var config = crdtConfig.Value;
+        if (!config.EnableProjectedTables) return;
+        config.SupportedModels.GetOrAdd(model, m =>
+        {
+            FastProjection.EnsureNoDeleteActions(m, config.ObjectTypes);
+            return true;
+        });
     }
 
     public async Task<T> Execute<T>(Func<CrdtRepository, Task<T>> func)

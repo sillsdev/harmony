@@ -197,6 +197,27 @@ internal class FastProjection
             key => BuildTableInfo(dbContext, key.Type, sqlHelper));
     }
 
+    /// <summary>
+    /// A foreign key between projected tables must be NO ACTION. Harmony removes references itself, while a database
+    /// action runs at the delete rather than the commit and changes rows behind its back: a cascade drops a row that
+    /// moves off its parent in the same batch that deletes the parent, SET NULL clears a reference Harmony still has,
+    /// and RESTRICT is never deferred.
+    /// </summary>
+    internal static void EnsureNoDeleteActions(IModel model, IEnumerable<Type> projectedTypes)
+    {
+        var projected = projectedTypes.ToHashSet();
+        var foreignKey = projected.Select(model.FindEntityType).OfType<IEntityType>()
+            .SelectMany(e => e.GetForeignKeys())
+            .FirstOrDefault(fk => projected.Contains(fk.PrincipalEntityType.ClrType)
+                && fk.DeleteBehavior is DeleteBehavior.Cascade or DeleteBehavior.SetNull or DeleteBehavior.Restrict);
+        if (foreignKey is null) return;
+        throw new NotSupportedException(
+            $"The foreign key {foreignKey.DeclaringEntityType.ClrType.Name}.{string.Join(", ", foreignKey.Properties.Select(p => p.Name))} -> {foreignKey.PrincipalEntityType.ClrType.Name} " +
+            $"deletes with {foreignKey.DeleteBehavior}, but foreign keys between projected types must use {nameof(DeleteBehavior)}.{nameof(DeleteBehavior.NoAction)}: " +
+            $"Harmony removes references itself, through {nameof(IObjectBase.GetReferences)} and {nameof(IObjectBase.RemoveReference)}. " +
+            $"EF makes a required relationship cascade unless it's configured with OnDelete.");
+    }
+
     private static ProjectedTableInfo BuildTableInfo(ICrdtDbContext dbContext, Type clrType, ISqlGenerationHelper sqlHelper)
     {
         var entityType = dbContext.Model.FindEntityType(clrType)

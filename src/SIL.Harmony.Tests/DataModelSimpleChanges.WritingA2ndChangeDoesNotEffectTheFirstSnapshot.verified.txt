@@ -17,8 +17,6 @@
         IsRoot: true
       }
     ],
-    Hash: Hash_1,
-    ParentHash: Hash_Empty,
     IsSnapshotCheckpoint: true,
     ChangeEntities: [
       {
@@ -67,8 +65,6 @@
         IsRoot: false
       }
     ],
-    Hash: Hash_2,
-    ParentHash: Hash_1,
     IsSnapshotCheckpoint: true,
     ChangeEntities: [
       {

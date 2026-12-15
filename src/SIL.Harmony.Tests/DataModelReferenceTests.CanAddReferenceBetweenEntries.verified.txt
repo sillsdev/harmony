@@ -12,8 +12,6 @@
       DateTime: DateTimeOffset_1
     },
     DateTime: DateTimeOffset_1,
-    Hash: Hash_1,
-    ParentHash: Hash_Empty,
     ClientId: Guid_2,
     ChangeEntities: [
       {
@@ -65,8 +63,6 @@
       DateTime: DateTimeOffset_2
     },
     DateTime: DateTimeOffset_2,
-    Hash: Hash_2,
-    ParentHash: Hash_1,
     ClientId: Guid_2,
     ChangeEntities: [
       {
@@ -118,8 +114,6 @@
       DateTime: DateTimeOffset_3
     },
     DateTime: DateTimeOffset_3,
-    Hash: Hash_3,
-    ParentHash: Hash_2,
     ClientId: Guid_2,
     ChangeEntities: [
       {

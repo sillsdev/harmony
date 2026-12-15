@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -64,6 +65,9 @@ public class HarmonyConfig
     /// so keying by CLR type alone could hand one model metadata built from another.
     /// </summary>
     internal ConcurrentDictionary<(IModel Model, Type Type), FastProjection.ProjectedTableInfo> ProjectedTableInfoCache { get; } = new();
+
+    /// <summary>weak, so it doesn't keep a model alive: with service provider caching off, EF builds a model per context</summary>
+    internal ConditionalWeakTable<IModel, object> ModelsWithoutDeleteActions { get; } = new();
 
     public HarmonyConfig()
     {

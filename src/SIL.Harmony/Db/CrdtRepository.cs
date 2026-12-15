@@ -44,19 +44,16 @@ internal class CrdtRepositoryFactory(
         return ActivatorUtilities.CreateInstance<CrdtRepository>(serviceProvider, dbContext);
     }
 
-    /// <summary>
-    /// once per model, so a bad model fails when the project is opened rather than when a sync first writes.
-    /// The result lives on the model, not in the config, so it goes away with the model.
-    /// </summary>
+    /// <summary>once per model, so a bad model fails when the project is opened rather than when a sync first writes</summary>
     private void EnsureModelIsSupported(IModel model)
     {
         var config = crdtConfig.Value;
         if (!config.EnableProjectedTables) return;
-        model.GetOrAddRuntimeAnnotationValue("SIL.Harmony:NoDeleteActionsChecked", static arg =>
+        config.ModelsWithoutDeleteActions.GetValue(model, m =>
         {
-            FastProjection.EnsureNoDeleteActions(arg.model, arg.ObjectTypes);
+            FastProjection.EnsureNoDeleteActions(m, config.ObjectTypes);
             return true;
-        }, (model, config.ObjectTypes));
+        });
     }
 
     public async Task<T> Execute<T>(Func<CrdtRepository, Task<T>> func)

@@ -540,6 +540,18 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
         await _dbContext.SaveChangesAsync();
     }
 
+    /// <summary>
+    /// Fills <see cref="SnapshotReference"/> rows from the stored snapshots, for snapshots stored without them. Runs once
+    /// per database unless <paramref name="evenIfDone"/>. SQLite only; other providers skip it.
+    /// </summary>
+    public async Task BackfillSnapshotReferences(bool evenIfDone)
+    {
+        if (!_dbContext.Database.IsSqlite()) return;
+        if (!evenIfDone && await GetLocalState<bool>(SnapshotReference.BackfilledLocalStateKey)) return;
+        await _dbContext.Database.ExecuteSqlRawAsync(SnapshotReference.BackfillSql);
+        await SetLocalState(SnapshotReference.BackfilledLocalStateKey, true);
+    }
+
     public async Task RemoveLocalState(string key)
     {
         //a tracked removal, not ExecuteDelete: the db context can be shared between calls, and ExecuteDelete would leave

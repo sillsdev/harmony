@@ -7,14 +7,13 @@ namespace SIL.Harmony.Db;
 /// </summary>
 public class SnapshotReference
 {
-    /// <summary>
-    /// Fills the table from the snapshots already stored. Run it with <c>migrationBuilder.Sql</c> in the migration that
-    /// creates the table; until then, deletes miss the references of every older snapshot. SQLite only.
-    /// </summary>
-    public const string BackfillSql = """
+    //fills the table from the snapshots already stored; deletes miss the references of any snapshot without its rows
+    internal const string BackfillSql = """
         INSERT OR IGNORE INTO "SnapshotReferences" ("SnapshotId", "ReferencedId")
         SELECT "s"."Id", "r"."value" FROM "Snapshots" AS "s", json_each("s"."References") AS "r"
         """;
+
+    internal const string BackfilledLocalStateKey = "harmony:snapshotReferencesBackfilled";
 
     public required Guid SnapshotId { get; init; }
     public required Guid ReferencedId { get; init; }

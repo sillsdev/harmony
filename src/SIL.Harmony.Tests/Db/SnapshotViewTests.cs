@@ -48,7 +48,7 @@ public class SnapshotViewTests : DataModelTestBase
     }
 
     [Fact]
-    public async Task SnapshotReferences_BackfillSql_RestoresTheRowsTheLookupReads()
+    public async Task ReconcileModelVersions_FillsSnapshotReferences_StoredBeforeTheTable()
     {
         var wordId = Guid.NewGuid();
         var definitionId = Guid.NewGuid();
@@ -56,12 +56,26 @@ public class SnapshotViewTests : DataModelTestBase
         await WriteNextChange(NewDefinition(wordId, "definition", "noun", definitionId: definitionId));
         await DbContext.Set<SnapshotReference>().ExecuteDeleteAsync(TestContext.Current.CancellationToken);
 
-        await DbContext.Database.ExecuteSqlRawAsync(SnapshotReference.BackfillSql, TestContext.Current.CancellationToken);
+        await ModelVersionService.ReconcileModelVersions();
 
         await ShouldMatchSnapshotReferences();
         await using var repo = CreateRepository();
         (await repo.CurrentSnapshotView().WhereReferences(wordId, includeDeleted: false).ToArrayAsync(TestContext.Current.CancellationToken))
             .Select(s => s.EntityId).Should().Equal(definitionId);
+    }
+
+    [Fact]
+    public async Task ReconcileModelVersions_FillsSnapshotReferences_OnlyOnce()
+    {
+        var wordId = Guid.NewGuid();
+        await WriteNextChange(SetWord(wordId, "word"));
+        await WriteNextChange(NewDefinition(wordId, "definition", "noun"));
+        await ModelVersionService.ReconcileModelVersions();
+        await DbContext.Set<SnapshotReference>().ExecuteDeleteAsync(TestContext.Current.CancellationToken);
+
+        await ModelVersionService.ReconcileModelVersions();
+
+        (await DbContext.Set<SnapshotReference>().AnyAsync(TestContext.Current.CancellationToken)).Should().BeFalse();
     }
 
     private async Task ShouldMatchSnapshotReferences()

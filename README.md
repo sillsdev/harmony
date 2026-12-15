@@ -216,7 +216,7 @@ To make sure a released version is not modified by accident, add a snapshot test
 > Model versions add an `AuthoredModelVersion` column to `ChangeEntities` and a `LocalState` table, so an EF migration is required.
 
 > [!NOTE]
-> Deletes find what references an entity through a `SnapshotReferences` table. Upgrading an existing database needs an EF migration that creates it, and that migration must fill it from the stored snapshots: add `migrationBuilder.Sql(SnapshotReference.BackfillSql);` after the table is created.
+> Deletes find what references an entity through a `SnapshotReferences` table, so upgrading an existing database needs an EF migration that creates it. `ReconcileModelVersions` fills it from the stored snapshots.
 
 ## Development
 

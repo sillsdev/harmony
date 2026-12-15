@@ -56,13 +56,11 @@ internal sealed class CandidateFilter
 
     /// <summary>entities with any snapshot whose references contain the id, found through IX_SnapshotReferences_ReferencedId_SnapshotId</summary>
     public static CandidateFilter References(Guid entityId) =>
-        new($"SELECT \"rs\".\"EntityId\" FROM \"SnapshotReferences\" AS \"r\" INNER JOIN \"Snapshots\" AS \"rs\" ON \"rs\".\"Id\" = \"r\".\"SnapshotId\" WHERE \"r\".\"ReferencedId\" = {ValuePlaceholder}",
-            entityId);
+        AnyReferrer($"\"r\".\"ReferencedId\" = {ValuePlaceholder}", entityId);
 
     //bound as one JSON parameter, as in EntityIds
     public static CandidateFilter ReferencesAny(IReadOnlyCollection<Guid> entityIds) =>
-        new($"SELECT \"rs\".\"EntityId\" FROM \"SnapshotReferences\" AS \"r\" INNER JOIN \"Snapshots\" AS \"rs\" ON \"rs\".\"Id\" = \"r\".\"SnapshotId\" WHERE \"r\".\"ReferencedId\" IN (SELECT \"value\" FROM json_each({ValuePlaceholder}))",
-            entityIds.ToArray());
+        AnyReferrer($"\"r\".\"ReferencedId\" IN (SELECT \"value\" FROM json_each({ValuePlaceholder}))", entityIds.ToArray());
 
     public static CandidateFilter TypeName(string typeName) => AnySnapshot($"\"TypeName\" = {ValuePlaceholder}", typeName);
 
@@ -72,6 +70,9 @@ internal sealed class CandidateFilter
 
     private static CandidateFilter AnySnapshot(string snapshotCondition, object value) =>
         new($"SELECT \"EntityId\" FROM \"Snapshots\" WHERE {snapshotCondition}", value);
+
+    private static CandidateFilter AnyReferrer(string referenceCondition, object value) =>
+        new($"SELECT \"rs\".\"EntityId\" FROM \"SnapshotReferences\" AS \"r\" INNER JOIN \"Snapshots\" AS \"rs\" ON \"rs\".\"Id\" = \"r\".\"SnapshotId\" WHERE {referenceCondition}", value);
 }
 
 /// <summary>the view before the first commit</summary>

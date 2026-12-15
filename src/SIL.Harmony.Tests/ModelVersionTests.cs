@@ -218,6 +218,25 @@ public class ModelVersionTests() : DataModelTestBase(configure: OldApp)
     }
 
     [Fact]
+    public async Task UpgradeFillsSnapshotReferencesAnOlderAppLeftOut()
+    {
+        await using var oldApp = ForkDatabase(OldAppWithoutNotes);
+        await oldApp.ModelVersionService.ReconcileModelVersions();
+        var wordId = Guid.NewGuid();
+        var antonymId = Guid.NewGuid();
+        await oldApp.WriteNextChange(new NewWordChange(wordId, "hot"));
+        await oldApp.WriteNextChange(new NewWordChange(antonymId, "cold"));
+        await oldApp.WriteNextChange(new SetAntonymReferenceChange(wordId, antonymId));
+        //an older Harmony writes snapshots without their reference rows
+        await oldApp.DbContext.Set<SnapshotReference>().ExecuteDeleteAsync(TestContext.Current.CancellationToken);
+
+        await using var newApp = oldApp.ForkDatabase(NewAppAddingNotes);
+        await newApp.ModelVersionService.ReconcileModelVersions();
+
+        (await newApp.DbContext.Set<SnapshotReference>().AnyAsync(TestContext.Current.CancellationToken)).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task ModifiedTypeReplaysFromTheFirstChangeAuthoredByANewerApp()
     {
         await DataModel.ReconcileModelVersions();

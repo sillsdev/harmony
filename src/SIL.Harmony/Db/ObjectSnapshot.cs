@@ -12,7 +12,6 @@ public record SimpleSnapshot(
     Guid CommitId,
     bool IsRoot,
     HybridDateTime HybridDateTime,
-    string CommitHash,
     bool EntityIsDeleted)
 {
     public bool IsType<T>() where T : IObjectBase, IPolyType => TypeName == DerivedTypeHelper.GetEntityDiscriminator<T>();
@@ -23,7 +22,6 @@ public record SimpleSnapshot(
         snapshot.CommitId,
         snapshot.IsRoot,
         snapshot.Commit.HybridDateTime,
-        snapshot.Commit.Hash,
         snapshot.EntityIsDeleted)
     {
     }

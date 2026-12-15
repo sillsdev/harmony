@@ -77,8 +77,7 @@ public class DataModelPerformanceTests(ITestOutputHelper output)
     [Fact]
     public async Task SimpleAddChangePerformanceTest()
     {
-        //disable validation because it's slow
-        var dataModelTest = new DataModelTestBase(alwaysValidate: false, performanceTest: true);
+        var dataModelTest = new DataModelTestBase(performanceTest: true);
         // warmup the code, this causes jit to run and keeps our actual test below consistent
         await dataModelTest.WriteNextChange(dataModelTest.SetWord(Guid.NewGuid(), "entity 0"));
         var runtimeAddChange1Snapshot = await MeasureTime(() => dataModelTest.WriteNextChange(dataModelTest.SetWord(Guid.NewGuid(), "entity 1")).AsTask());
@@ -87,7 +86,7 @@ public class DataModelPerformanceTests(ITestOutputHelper output)
         await BulkInsertChanges(dataModelTest);
         //fork the database, this creates a new DbContext which does not have a cache of all the snapshots created above
         //that cache causes DetectChanges (used by SaveChanges) to be slower than it should be
-        dataModelTest = dataModelTest.ForkDatabase(false);
+        dataModelTest = dataModelTest.ForkDatabase();
         //warmup the forked context too — it has a fresh ServiceProvider/DbContext/DataModel,
         //so the first WriteNextChange pays EF Core query-compilation cost that the measurement shouldn't include
         await dataModelTest.WriteNextChange(dataModelTest.SetWord(Guid.NewGuid(), "entity warmup"));
@@ -109,8 +108,7 @@ public class DataModelPerformanceTests(ITestOutputHelper output)
     [InlineData(500)]
     public async Task SimpleAddCountChangesPerformanceTest(int count)
     {
-        //disable validation because it's slow
-        var dataModelTest = new DataModelTestBase(alwaysValidate: false, performanceTest: true);
+        var dataModelTest = new DataModelTestBase(performanceTest: true);
         // warmup the code, this causes jit to run and keeps our actual test below consistent
         await MeasureTime(() => dataModelTest.WriteNextChange(GetChanges(dataModelTest, count)).AsTask());
         var runtimeAddChange1Snapshot = await MeasureTime(() => dataModelTest.WriteNextChange(GetChanges(dataModelTest, count)).AsTask());
@@ -119,7 +117,7 @@ public class DataModelPerformanceTests(ITestOutputHelper output)
         await BulkInsertChanges(dataModelTest);
         //fork the database, this creates a new DbContext which does not have a cache of all the snapshots created above
         //that cache causes DetectChanges (used by SaveChanges) to be slower than it should be
-        dataModelTest = dataModelTest.ForkDatabase(false);
+        dataModelTest = dataModelTest.ForkDatabase();
         //warmup the forked context too — it has a fresh ServiceProvider/DbContext/DataModel,
         //so the first WriteNextChange pays EF Core query-compilation cost that the measurement shouldn't include
         await MeasureTime(() => dataModelTest.WriteNextChange(GetChanges(dataModelTest, count)).AsTask());
@@ -141,7 +139,7 @@ public class DataModelPerformanceTests(ITestOutputHelper output)
 
     internal static async Task BulkInsertChanges(DataModelTestBase dataModelTest, int count = 10_000)
     {
-        var parentHash = (await dataModelTest.WriteNextChange(dataModelTest.SetWord(Guid.NewGuid(), "entity 1"))).Hash;
+        await dataModelTest.WriteNextChange(dataModelTest.SetWord(Guid.NewGuid(), "entity 1"));
         for (var i = 0; i < count; i++)
         {
             var change = (SetWordTextChange)dataModelTest.SetWord(Guid.NewGuid(), $"entity {i}");
@@ -161,8 +159,6 @@ public class DataModelPerformanceTests(ITestOutputHelper output)
                     }
                 ]
             };
-            commit.SetParentHash(parentHash);
-            parentHash = commit.Hash;
             dataModelTest.DbContext.Add(commit);
             dataModelTest.DbContext.Add(new ObjectSnapshot(await change.NewEntity(commit, null!), commit, true));
         }
@@ -231,7 +227,7 @@ public class DataModelPerformanceBenchmarks
     [GlobalSetup]
     public void GlobalSetup()
     {
-        _templateModel = new DataModelTestBase(alwaysValidate: false, performanceTest: true);
+        _templateModel = new DataModelTestBase(performanceTest: true);
         DataModelPerformanceTests.BulkInsertChanges(_templateModel, StartingSnapshots).GetAwaiter().GetResult();
     }
 
@@ -241,9 +237,9 @@ public class DataModelPerformanceBenchmarks
     [IterationSetup]
     public void IterationSetup()
     {
-        _emptyDataModel = new(alwaysValidate: false, performanceTest: true);
+        _emptyDataModel = new(performanceTest: true);
         _ = _emptyDataModel.WriteNextChange(_emptyDataModel.SetWord(Guid.NewGuid(), "entity1")).Result;
-        _dataModelTestBase = _templateModel.ForkDatabase(false);
+        _dataModelTestBase = _templateModel.ForkDatabase();
     }
 
     [Benchmark(Baseline = true), BenchmarkCategory("WriteChange")]

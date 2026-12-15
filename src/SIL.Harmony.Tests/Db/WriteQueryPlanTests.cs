@@ -21,8 +21,7 @@ public class WriteQueryPlanTests
     public async Task Writing_DoesNotScanTheHistory(int entityCount, bool withProjectedEntityInterceptor)
     {
         var plans = new QueryPlanRecorder();
-        //validation is off because it reads every commit on purpose
-        await using var dataModelTest = new DataModelTestBase(alwaysValidate: false, configure: services =>
+        await using var dataModelTest = new DataModelTestBase(configure: services =>
         {
             services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans));
             if (withProjectedEntityInterceptor) services.AddScoped<IProjectedEntityInterceptor, NoOpInterceptor>();
@@ -50,7 +49,7 @@ public class WriteQueryPlanTests
     public async Task DeletingAReferencedEntity_DoesNotGroupTheWholeHistory()
     {
         var plans = new QueryPlanRecorder();
-        await using var dataModelTest = new DataModelTestBase(alwaysValidate: false, configure: services =>
+        await using var dataModelTest = new DataModelTestBase(configure: services =>
             services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans)));
         var wordId = Guid.NewGuid();
         await dataModelTest.WriteNextChange(dataModelTest.SetWord(wordId, "word"));
@@ -77,7 +76,7 @@ public class WriteQueryPlanTests
     public async Task RewindingWithAnInterceptor_DoesNotGroupTheWholeHistory()
     {
         var plans = new QueryPlanRecorder();
-        await using var dataModelTest = new DataModelTestBase(alwaysValidate: false, configure: services =>
+        await using var dataModelTest = new DataModelTestBase(configure: services =>
         {
             services.ConfigureDbContext<SampleDbContext>(builder => builder.AddInterceptors(plans));
             services.AddScoped<IProjectedEntityInterceptor, NoOpInterceptor>();

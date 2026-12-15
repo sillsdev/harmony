@@ -192,9 +192,8 @@ internal class FastProjection
 
     private ProjectedTableInfo GetTableInfo(ICrdtDbContext dbContext, Type clrType, ISqlGenerationHelper sqlHelper)
     {
-        return _crdtConfig.ProjectedTableInfoCache.GetOrAdd(
-            (dbContext.Model, clrType),
-            key => BuildTableInfo(dbContext, key.Type, sqlHelper));
+        return _crdtConfig.ProjectedTableInfoCache.GetValue(dbContext.Model, _ => new())
+            .GetOrAdd(clrType, type => BuildTableInfo(dbContext, type, sqlHelper));
     }
 
     /// <summary>

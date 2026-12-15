@@ -206,14 +206,15 @@ internal class FastProjection
     internal static void EnsureNoDeleteActions(IModel model, IEnumerable<Type> projectedTypes)
     {
         var projected = projectedTypes.ToHashSet();
-        var foreignKey = projected.Select(model.FindEntityType).OfType<IEntityType>()
+        var offending = projected.Select(model.FindEntityType).OfType<IEntityType>()
             .SelectMany(e => e.GetForeignKeys())
-            .FirstOrDefault(fk => projected.Contains(fk.PrincipalEntityType.ClrType)
-                && fk.DeleteBehavior is DeleteBehavior.Cascade or DeleteBehavior.SetNull or DeleteBehavior.Restrict);
-        if (foreignKey is null) return;
+            .Where(fk => projected.Contains(fk.PrincipalEntityType.ClrType)
+                && fk.DeleteBehavior is DeleteBehavior.Cascade or DeleteBehavior.SetNull or DeleteBehavior.Restrict)
+            .Select(fk => $"{fk.DeclaringEntityType.ClrType.Name}.{string.Join(", ", fk.Properties.Select(p => p.Name))} -> {fk.PrincipalEntityType.ClrType.Name} deletes with {fk.DeleteBehavior}")
+            .ToList();
+        if (offending.Count == 0) return;
         throw new NotSupportedException(
-            $"The foreign key {foreignKey.DeclaringEntityType.ClrType.Name}.{string.Join(", ", foreignKey.Properties.Select(p => p.Name))} -> {foreignKey.PrincipalEntityType.ClrType.Name} " +
-            $"deletes with {foreignKey.DeleteBehavior}, but foreign keys between projected types must use {nameof(DeleteBehavior)}.{nameof(DeleteBehavior.NoAction)}: " +
+            $"Foreign keys between projected types must use {nameof(DeleteBehavior)}.{nameof(DeleteBehavior.NoAction)}, but {string.Join("; ", offending)}. " +
             $"Harmony removes references itself, through {nameof(IObjectBase.GetReferences)} and {nameof(IObjectBase.RemoveReference)}. " +
             $"EF makes a required relationship cascade unless it's configured with OnDelete.");
     }

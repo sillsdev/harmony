@@ -44,7 +44,7 @@ internal class CrdtRepositoryFactory(
         return ActivatorUtilities.CreateInstance<CrdtRepository>(serviceProvider, dbContext);
     }
 
-    /// <summary>once per model, so a bad model fails when the project is opened rather than when a sync first writes</summary>
+    /// <summary>once per config and model, so a bad model fails when the project is opened rather than when a sync first writes</summary>
     private void EnsureModelIsSupported(IModel model)
     {
         var config = crdtConfig.Value;

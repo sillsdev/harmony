@@ -32,6 +32,48 @@ public class SnapshotViewTests : DataModelTestBase
     }
 
     [Fact]
+    public async Task SnapshotReferences_MatchEverySnapshotsReferences_AfterARewindAndARegeneration()
+    {
+        var antonymId = Guid.NewGuid();
+        var wordId = Guid.NewGuid();
+        await WriteNextChange(SetWord(antonymId, "hot"));
+        await WriteNextChange(SetWord(wordId, "cold"));
+        var latest = await WriteNextChange(NewDefinition(wordId, "definition", "noun"));
+        await WriteChangeBefore(latest, new SetAntonymReferenceChange(wordId, antonymId));
+        await ShouldMatchSnapshotReferences();
+
+        await DataModel.RegenerateSnapshots();
+
+        await ShouldMatchSnapshotReferences();
+    }
+
+    [Fact]
+    public async Task SnapshotReferences_BackfillSql_RestoresTheRowsTheLookupReads()
+    {
+        var wordId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        await WriteNextChange(SetWord(wordId, "word"));
+        await WriteNextChange(NewDefinition(wordId, "definition", "noun", definitionId: definitionId));
+        await DbContext.Set<SnapshotReference>().ExecuteDeleteAsync(TestContext.Current.CancellationToken);
+
+        await DbContext.Database.ExecuteSqlRawAsync(SnapshotReference.BackfillSql, TestContext.Current.CancellationToken);
+
+        await ShouldMatchSnapshotReferences();
+        await using var repo = CreateRepository();
+        (await repo.CurrentSnapshotView().WhereReferences(wordId, includeDeleted: false).ToArrayAsync(TestContext.Current.CancellationToken))
+            .Select(s => s.EntityId).Should().Equal(definitionId);
+    }
+
+    private async Task ShouldMatchSnapshotReferences()
+    {
+        var expected = (await DbContext.Snapshots.ToArrayAsync(TestContext.Current.CancellationToken))
+            .SelectMany(s => s.References.Distinct().Select(r => (s.Id, r)));
+        (await DbContext.Set<SnapshotReference>().ToArrayAsync(TestContext.Current.CancellationToken))
+            .Select(r => (r.SnapshotId, r.ReferencedId))
+            .Should().BeEquivalentTo(expected).And.NotBeEmpty();
+    }
+
+    [Fact]
     public async Task WhereReferences_SkipsDeletedUnlessIncluded()
     {
         var wordId = Guid.NewGuid();

@@ -58,14 +58,16 @@ public class WriteQueryPlanTests
 
         await dataModelTest.WriteNextChange(dataModelTest.DeleteWord(wordId));
 
-        plans.Steps.Should().Contain(step => step.Sql.Contains("instr(\"References\""), "the delete should look up what references the word");
+        var referencesLookup = plans.Steps.Where(step => step.Sql.Contains("\"SnapshotReferences\" AS \"r\"")).ToArray();
+        referencesLookup.Should().NotBeEmpty("the delete should look up what references the word");
+        referencesLookup.Select(step => step.Plan).Should()
+            .Contain("SEARCH r USING COVERING INDEX IX_SnapshotReferences_ReferencedId_SnapshotId (ReferencedId=?)");
         ShouldReadSnapshotsByIndexWheneverScanningS(plans);
-        //scanning the snapshots for the id is the point; grouping every entity's history is what this guards against
         plans.Steps.Where(step => step.Plan.StartsWith("SCAN", StringComparison.Ordinal))
             .Select(step => step.Plan).Distinct()
             .Should().BeSubsetOf([
-                "SCAN Snapshots",
                 "SCAN s",
+                //each candidate's own References, checked after the index found it
                 "SCAN r VIRTUAL TABLE INDEX 1:",
                 "SCAN json_each VIRTUAL TABLE INDEX 1:",
                 "SCAN CONSTANT ROW",

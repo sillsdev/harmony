@@ -18,4 +18,6 @@ internal sealed class FakeSnapshotView(params ObjectSnapshot[] snapshots) : ISna
     public Task PreloadAsync(IReadOnlyCollection<Guid> entityIds) => Task.CompletedTask;
 
     public Task PreloadAllAsync() => Task.CompletedTask;
+
+    public Task PreloadReferrersAsync(IReadOnlyCollection<Guid> referencedIds) => Task.CompletedTask;
 }

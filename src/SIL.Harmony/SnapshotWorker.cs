@@ -21,6 +21,11 @@ internal class SnapshotWorker : ISnapshotView
     private readonly ILogger _logger;
     /// <summary>each entity's newest snapshot so far in this replay</summary>
     private readonly Dictionary<Guid, ObjectSnapshot> _latestSnapshots = [];
+    /// <summary>
+    /// for each id, the entities in <see cref="_latestSnapshots"/> that referenced it in any snapshot this run recorded;
+    /// never pruned, so a match is checked against the entity's latest snapshot
+    /// </summary>
+    private readonly Dictionary<Guid, HashSet<Guid>> _referrers = [];
     /// <summary>superseded snapshots the policy says must still be persisted</summary>
     private readonly List<ObjectSnapshot> _keptSupersededSnapshots = [];
     private readonly Dictionary<Guid, ObjectSnapshot?> _baselineSnapshots = [];
@@ -257,6 +262,11 @@ internal class SnapshotWorker : ISnapshotView
         }
 
         _latestSnapshots[newSnapshot.EntityId] = newSnapshot;
+        foreach (var referencedId in newSnapshot.References)
+        {
+            if (!_referrers.TryGetValue(referencedId, out var referrers)) _referrers[referencedId] = referrers = [];
+            referrers.Add(newSnapshot.EntityId);
+        }
     }
 
     public async ValueTask<ObjectSnapshot?> GetAsync(Guid entityId)
@@ -287,6 +297,29 @@ internal class SnapshotWorker : ISnapshotView
         }
     }
 
+    /// <summary>
+    /// Snapshots from this run that reference the id come from <see cref="_referrers"/>, so a commit deleting many
+    /// entities doesn't scan every snapshot it has recorded once per delete. Implemented here rather than through
+    /// <see cref="Where"/>, which compiles its predicate on every call.
+    /// </summary>
+    public async IAsyncEnumerable<ObjectSnapshot> WhereReferences(Guid entityId, bool includeDeleted)
+    {
+        if (_referrers.TryGetValue(entityId, out var referrers))
+        {
+            foreach (var referrerId in referrers)
+            {
+                var snapshot = _latestSnapshots[referrerId];
+                if ((includeDeleted || !snapshot.EntityIsDeleted) && snapshot.References.Contains(entityId)) yield return snapshot;
+            }
+        }
+
+        await foreach (var snapshot in _baseline.WhereReferences(entityId, includeDeleted))
+        {
+            if (_latestSnapshots.ContainsKey(snapshot.EntityId)) continue;
+            yield return snapshot;
+        }
+    }
+
     public async IAsyncEnumerable<ObjectSnapshot> All()
     {
         foreach (var snapshot in _latestSnapshots.Values)
@@ -304,4 +337,6 @@ internal class SnapshotWorker : ISnapshotView
     public Task PreloadAsync(IReadOnlyCollection<Guid> entityIds) => _baseline.PreloadAsync(entityIds);
 
     public Task PreloadAllAsync() => _baseline.PreloadAllAsync();
+
+    public Task PreloadReferrersAsync(IReadOnlyCollection<Guid> referencedIds) => _baseline.PreloadReferrersAsync(referencedIds);
 }

@@ -15,6 +15,11 @@ internal interface ISnapshotView
     Task PreloadAsync(IReadOnlyCollection<Guid> entityIds);
     /// <summary>fetches every entity in one query, so every later read is a cache hit</summary>
     Task PreloadAllAsync();
+    /// <summary>
+    /// fetches the snapshots referencing any of these entities in one query, so later <see cref="WhereReferences"/>
+    /// calls for them don't each hit the database
+    /// </summary>
+    Task PreloadReferrersAsync(IReadOnlyCollection<Guid> referencedIds);
 
     /// <summary>snapshots whose entity holds a reference to <paramref name="entityId"/></summary>
     IAsyncEnumerable<ObjectSnapshot> WhereReferences(Guid entityId, bool includeDeleted) =>
@@ -49,12 +54,15 @@ internal sealed class CandidateFilter
         Value = value;
     }
 
-    /// <summary>
-    /// Entities with any snapshot whose references contain the id. The JSON array holds each id as EF writes a Guid,
-    /// which is how EF binds the parameter, so the text match finds every snapshot json_each would.
-    /// </summary>
+    /// <summary>entities with any snapshot whose references contain the id, found through IX_SnapshotReferences_ReferencedId_SnapshotId</summary>
     public static CandidateFilter References(Guid entityId) =>
-        AnySnapshot($"instr(\"References\", {ValuePlaceholder}) > 0", entityId);
+        new($"SELECT \"rs\".\"EntityId\" FROM \"SnapshotReferences\" AS \"r\" INNER JOIN \"Snapshots\" AS \"rs\" ON \"rs\".\"Id\" = \"r\".\"SnapshotId\" WHERE \"r\".\"ReferencedId\" = {ValuePlaceholder}",
+            entityId);
+
+    //bound as one JSON parameter, as in EntityIds
+    public static CandidateFilter ReferencesAny(IReadOnlyCollection<Guid> entityIds) =>
+        new($"SELECT \"rs\".\"EntityId\" FROM \"SnapshotReferences\" AS \"r\" INNER JOIN \"Snapshots\" AS \"rs\" ON \"rs\".\"Id\" = \"r\".\"SnapshotId\" WHERE \"r\".\"ReferencedId\" IN (SELECT \"value\" FROM json_each({ValuePlaceholder}))",
+            entityIds.ToArray());
 
     public static CandidateFilter TypeName(string typeName) => AnySnapshot($"\"TypeName\" = {ValuePlaceholder}", typeName);
 
@@ -85,6 +93,8 @@ internal sealed class EmptySnapshotView : ISnapshotView
     public Task PreloadAsync(IReadOnlyCollection<Guid> entityIds) => Task.CompletedTask;
 
     public Task PreloadAllAsync() => Task.CompletedTask;
+
+    public Task PreloadReferrersAsync(IReadOnlyCollection<Guid> referencedIds) => Task.CompletedTask;
 }
 
 /// <param name="upToInclusive">null means the current table</param>
@@ -94,6 +104,8 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
     private readonly Dictionary<Guid, ObjectSnapshot?> _cache = [];
     /// <summary>set once <see cref="PreloadAllAsync"/> has run: from then on anything missing from <see cref="_cache"/> does not exist</summary>
     private bool _complete;
+    /// <summary>the snapshots referencing each id <see cref="PreloadReferrersAsync"/> fetched for, deleted ones included</summary>
+    private readonly Dictionary<Guid, List<ObjectSnapshot>> _referrers = [];
 
     /// <summary>the format item <see cref="CurrentSnapshotsQuery"/> binds <see cref="CandidateFilter.Value"/> to</summary>
     internal const string CandidateValuePlaceholder = "{3}";
@@ -134,6 +146,14 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
         }
     }
 
+    public IAsyncEnumerable<ObjectSnapshot> WhereReferences(Guid entityId, bool includeDeleted)
+    {
+        if (!_complete && _referrers.TryGetValue(entityId, out var referrers))
+            return referrers.Where(s => includeDeleted || !s.EntityIsDeleted).ToAsyncEnumerable();
+        return Where(s => (includeDeleted || !s.EntityIsDeleted) && s.References.Contains(entityId),
+            CandidateFilter.References(entityId));
+    }
+
     public async IAsyncEnumerable<ObjectSnapshot> All()
     {
         await PreloadAllAsync();
@@ -163,6 +183,25 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
         foreach (var entityId in entityIds)
         {
             _cache[entityId] = found.GetValueOrDefault(entityId);
+        }
+    }
+
+    public async Task PreloadReferrersAsync(IReadOnlyCollection<Guid> referencedIds)
+    {
+        if (_complete) return;
+        var wanted = referencedIds.Where(id => !_referrers.ContainsKey(id)).ToHashSet();
+        if (wanted.Count == 0) return;
+        foreach (var id in wanted) _referrers[id] = [];
+        await foreach (var found in CurrentSnapshotsQuery(dbContext, upToInclusive, CandidateFilter.ReferencesAny(wanted))
+            .Include(s => s.Commit).AsAsyncEnumerable())
+        {
+            //an entity already read keeps the instance callers have seen
+            if (!_cache.TryGetValue(found.EntityId, out var snapshot) || snapshot is null)
+                _cache[found.EntityId] = snapshot = found;
+            foreach (var referencedId in snapshot.References.Distinct())
+            {
+                if (wanted.Contains(referencedId)) _referrers[referencedId].Add(snapshot);
+            }
         }
     }
 

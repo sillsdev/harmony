@@ -41,6 +41,7 @@ internal class FastProjection
         {
             // 1. persist the snapshot rows exactly as before
             dbContext.AddRange(snapshots);
+            dbContext.AddRange(snapshots.SelectMany(SnapshotReference.For));
             await dbContext.SaveChangesAsync();
 
             if (_crdtConfig.EnableProjectedTables)

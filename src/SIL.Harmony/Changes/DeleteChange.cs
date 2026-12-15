@@ -2,7 +2,9 @@ using SIL.Harmony.Entities;
 
 namespace SIL.Harmony.Changes;
 
-public class DeleteChange<T>(Guid entityId) : EditChange<T>(entityId), IPolyType
+internal interface IDeleteChange;
+
+public class DeleteChange<T>(Guid entityId) : EditChange<T>(entityId), IPolyType, IDeleteChange
     where T : class
 {
     public static string TypeName => "delete:" + typeof(T).Name;

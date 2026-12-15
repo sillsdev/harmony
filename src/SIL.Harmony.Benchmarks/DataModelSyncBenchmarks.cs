@@ -56,7 +56,7 @@ public class DataModelSyncBenchmarks
     [GlobalSetup]
     public void GlobalSetup()
     {
-        remote = new DataModelTestBase(alwaysValidate: false, performanceTest: true);
+        remote = new DataModelTestBase(performanceTest: true);
         var clientId = Guid.NewGuid();
         List<Commit> commits;
         switch (Workload)
@@ -101,7 +101,7 @@ public class DataModelSyncBenchmarks
     [IterationSetup]
     public void IterationSetup()
     {
-        local = new DataModelTestBase(alwaysValidate: false, performanceTest: true);
+        local = new DataModelTestBase(performanceTest: true);
         _ = local.WriteNextChange(local.SetWord(Guid.NewGuid(), "entity1")).Result;
 
         if (_toSeed is not null)

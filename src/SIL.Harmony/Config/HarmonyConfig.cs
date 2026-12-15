@@ -28,11 +28,6 @@ public class HarmonyConfig
         DefaultOnProjectedEntitiesChanged;
 
     /// <summary>
-    /// After adding any commit validate the commit history.
-    /// Not great for performance but good for testing, so off by default.
-    /// </summary>
-    public bool AlwaysValidateCommits { get; set; }
-    /// <summary>
     /// Bounds how far back a replay of an out-of-order commit resumes, in changes. Lower keeps more snapshots (more
     /// storage, cheaper replay); higher keeps fewer. The only dial in the snapshot checkpoint design.
     /// </summary>
@@ -69,8 +64,6 @@ public class HarmonyConfig
     /// so keying by CLR type alone could hand one model metadata built from another.
     /// </summary>
     internal ConcurrentDictionary<(IModel Model, Type Type), FastProjection.ProjectedTableInfo> ProjectedTableInfoCache { get; } = new();
-
-    internal ConcurrentDictionary<IModel, bool> SupportedModels { get; } = new();
 
     public HarmonyConfig()
     {

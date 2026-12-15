@@ -1,4 +1,3 @@
-using System.IO.Hashing;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using SIL.Harmony.Changes;
@@ -10,98 +9,6 @@ namespace SIL.Harmony.Tests;
 public class CommitTests
 {
     private HybridDateTime Now() => new(DateTimeOffset.UtcNow, 0);
-
-    [Fact]
-    public void CanHashWithoutParent()
-    {
-        var commit1 = new Commit()
-        {
-            ClientId = Guid.NewGuid(),
-            HybridDateTime = Now()
-        };
-        commit1.Hash.Should().NotBeEmpty();
-    }
-
-    [Fact]
-    public void SameGuidGivesSameHash()
-    {
-        var commit1 = new Commit()
-        {
-            ClientId = Guid.NewGuid(),
-            HybridDateTime = Now()
-        };
-        var commit1Copy = new Commit(commit1.Id)
-        {
-            ClientId = commit1.ClientId,
-            HybridDateTime = commit1.HybridDateTime
-        };
-        commit1.Hash.Should().Be(commit1Copy.Hash);
-    }
-
-    [Fact]
-    public void SameParentGuidGivesSameHash()
-    {
-        var parentCommit = new Commit()
-        {
-            ClientId = Guid.NewGuid(),
-            HybridDateTime = Now()
-        };
-        var commit1 = new Commit()
-        {
-            ClientId = Guid.NewGuid(),
-            HybridDateTime = Now()
-        };
-        var commit1Copy = new Commit(commit1.Id)
-        {
-            ClientId = commit1.ClientId,
-            HybridDateTime = commit1.HybridDateTime
-        };
-        commit1.SetParentHash(parentCommit.Hash);
-        commit1Copy.SetParentHash(parentCommit.Hash);
-        commit1.Hash.Should().Be(commit1Copy.Hash);
-    }
-
-    [Fact]
-    public void ParentChangesHash()
-    {
-        var commit1 = new Commit()
-        {
-            ClientId = Guid.NewGuid(),
-            HybridDateTime = Now()
-        };
-        var commit2 = new Commit()
-        {
-            ClientId = Guid.NewGuid(),
-            HybridDateTime = Now()
-        };
-        var initialCommit2Hash = commit2.Hash;
-        commit2.SetParentHash(commit1.Hash);
-        commit2.Hash.Should().NotBe(initialCommit2Hash);
-    }
-
-    [Fact]
-    public void ChangingParentChangesHash()
-    {
-        var commit1 = new Commit()
-        {
-            ClientId = Guid.NewGuid(),
-            HybridDateTime = Now()
-        };
-        var commit2 = new Commit()
-        {
-            ClientId = Guid.NewGuid(),
-            HybridDateTime = Now()
-        };
-        var commit3 = new Commit()
-        {
-            ClientId = Guid.NewGuid(),
-            HybridDateTime = Now()
-        };
-        commit2.SetParentHash(commit1.Hash);
-        var initialCommit2Hash = commit2.Hash;
-        commit2.SetParentHash(commit3.Hash);
-        commit2.Hash.Should().NotBe(initialCommit2Hash);
-    }
 
     [Fact]
     public void CanRoundTripCommitThroughJson()
@@ -122,9 +29,8 @@ public class CommitTests
             CommitId = commit.Id,
             EntityId = change.EntityId
         });
-        commit.SetParentHash(Convert.ToHexString(XxHash64.Hash(Guid.NewGuid().ToByteArray())));
         var json = JsonSerializer.Serialize(commit, serializerOptions);
         var commit2 = JsonSerializer.Deserialize<Commit>(json, serializerOptions);
-        commit2.Should().BeEquivalentTo(commit, options => options.Excluding(c => c.Hash).Excluding(c => c.ParentHash));
+        commit2.Should().BeEquivalentTo(commit);
     }
 }

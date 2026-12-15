@@ -3,7 +3,6 @@ using System.Collections.Frozen;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -15,45 +14,16 @@ using SIL.Harmony.Resource;
 
 namespace SIL.Harmony.Db;
 
-internal class CrdtRepositoryFactory(
-    IServiceProvider serviceProvider,
-    ICrdtDbContextFactory dbContextFactory,
-    IOptions<HarmonyConfig> crdtConfig)
+internal class CrdtRepositoryFactory(IServiceProvider serviceProvider, ICrdtDbContextFactory dbContextFactory)
 {
     public async Task<CrdtRepository> CreateRepository()
     {
-        return Create(await dbContextFactory.CreateDbContextAsync());
+        return ActivatorUtilities.CreateInstance<CrdtRepository>(serviceProvider, await dbContextFactory.CreateDbContextAsync());
     }
 
     public CrdtRepository CreateRepositorySync()
     {
-        return Create(dbContextFactory.CreateDbContext());
-    }
-
-    private CrdtRepository Create(ICrdtDbContext dbContext)
-    {
-        try
-        {
-            EnsureModelIsSupported(dbContext.Model);
-        }
-        catch
-        {
-            dbContext.Dispose();
-            throw;
-        }
-        return ActivatorUtilities.CreateInstance<CrdtRepository>(serviceProvider, dbContext);
-    }
-
-    /// <summary>once per model, so a bad model fails when the project is opened rather than when a sync first writes</summary>
-    private void EnsureModelIsSupported(IModel model)
-    {
-        var config = crdtConfig.Value;
-        if (!config.EnableProjectedTables) return;
-        config.SupportedModels.GetOrAdd(model, m =>
-        {
-            FastProjection.EnsureNoDeleteActions(m, config.ObjectTypes);
-            return true;
-        });
+        return ActivatorUtilities.CreateInstance<CrdtRepository>(serviceProvider, dbContextFactory.CreateDbContext());
     }
 
     public async Task<T> Execute<T>(Func<CrdtRepository, Task<T>> func)
@@ -352,22 +322,14 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
                 s.CommitId,
                 s.IsRoot,
                 s.Commit.HybridDateTime,
-                s.Commit.Hash,
                 s.EntityIsDeleted))
             .AsNoTracking()
             .AsAsyncEnumerable();
         return snapshots;
     }
 
-    public async Task<Commit?> FindCommitByHash(string hash)
-    {
-        return await Commits.SingleOrDefaultAsync(c => c.Hash == hash);
-    }
-
     public async Task<Commit?> FindPreviousCommit(Commit commit)
     {
-        //can't trust the parentHash actually, so we can't do this.
-        // if (!string.IsNullOrWhiteSpace(commit.ParentHash)) return await FindCommitByHash(commit.ParentHash);
         return await Commits.WhereBefore(commit)
             .DefaultOrderDescending()
             .AsNoTracking()
@@ -543,35 +505,15 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="AddCommits"/>
     public Task<ReplayWindow> AddCommit(Commit commit) => AddCommits([commit]);
 
-    /// <summary>
-    /// Adds commits to the database. If any of the new commits were authored before any commits that
-    /// are already in the database, then history will be rewritten by updating those commit hashes.
-    /// </summary>
-    /// <returns>what the caller must replay to bring the snapshots back in line</returns>
+    /// <summary>Adds commits to the database.</summary>
+    /// <returns>what the caller must replay to bring the snapshots back in line: it reaches back past the oldest new commit</returns>
     public async Task<ReplayWindow> AddCommits(IEnumerable<Commit> commits)
     {
         var newCommits = commits as IReadOnlyCollection<Commit> ?? commits.ToArray();
         if (newCommits.Count == 0) return new ReplayWindow(null, []);
-        //resolving the resume point before loading is what keeps this to one query: the window always reaches
-        //back past the oldest added commit, so it covers the commits needing a rehash too
-        var resumeFrom = await FindCheckpointBefore(newCommits.MinBy(c => c.CompareKey)!);
-        var commitsToApply = (await GetCommitsAfter(resumeFrom)).UnionBy(newCommits, c => c.Id).ToSortedSet();
-        //we're inserting commits in the past/rewriting history, so we need to update the previous commit hashes
-        //(We unnecessarily rehash any non-new commits that come after the resume checkpoint. That's ok)
-        UpdateCommitHashes(commitsToApply, resumeFrom?.Commit);
         _dbContext.AddRange(newCommits);
         await _dbContext.SaveChangesAsync();
-        return new ReplayWindow(resumeFrom, commitsToApply);
-    }
-
-    private void UpdateCommitHashes(SortedSet<Commit> commits, Commit? parentCommit)
-    {
-        var previousCommitHash = parentCommit?.Hash ?? CommitBase.NullParentHash;
-        foreach (var commit in commits)
-        {
-            commit.SetParentHash(previousCommitHash);
-            previousCommitHash = commit.Hash;
-        }
+        return await ReplayWindowFrom(newCommits.MinBy(c => c.CompareKey)!);
     }
 
     public HybridDateTime? GetLatestDateTime()

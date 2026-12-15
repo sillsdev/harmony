@@ -17,8 +17,6 @@
         IsRoot: true
       }
     ],
-    Hash: Hash_1,
-    ParentHash: Hash_Empty,
     IsSnapshotCheckpoint: true,
     ChangeEntities: [
       {
@@ -51,8 +49,6 @@
   },
   {
     $type: Commit,
-    Hash: Hash_2,
-    ParentHash: Hash_1,
     IsSnapshotCheckpoint: false,
     ChangeEntities: [
       {
@@ -85,8 +81,6 @@
   },
   {
     $type: Commit,
-    Hash: Hash_3,
-    ParentHash: Hash_2,
     IsSnapshotCheckpoint: false,
     ChangeEntities: [
       {
@@ -136,8 +130,6 @@
         IsRoot: false
       }
     ],
-    Hash: Hash_4,
-    ParentHash: Hash_3,
     IsSnapshotCheckpoint: true,
     ChangeEntities: [
       {

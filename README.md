@@ -216,7 +216,7 @@ To make sure a released version is not modified by accident, add a snapshot test
 > Model versions add an `AuthoredModelVersion` column to `ChangeEntities` and a `LocalState` table, so an EF migration is required.
 
 > [!NOTE]
-> Deletes find what references an entity through a `SnapshotReferences` table, so upgrading an existing database needs an EF migration that creates it. `ReconcileModelVersions` fills it from the stored snapshots.
+> Deletes find what references an entity through a `SnapshotReferences` table, so upgrading an existing database needs an EF migration that creates it. `ReconcileModelVersions` fills it from the stored snapshots. It fills it once, and again only after an older model version, so rolling back to a Harmony build from before the table, without lowering the model version, is unsupported: snapshots that build writes get no references, and deletes miss them.
 
 ## Development
 

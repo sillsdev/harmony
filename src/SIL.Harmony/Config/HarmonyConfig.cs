@@ -65,8 +65,6 @@ public class HarmonyConfig
     /// </summary>
     internal ConcurrentDictionary<(IModel Model, Type Type), FastProjection.ProjectedTableInfo> ProjectedTableInfoCache { get; } = new();
 
-    internal ConcurrentDictionary<IModel, bool> SupportedModels { get; } = new();
-
     public HarmonyConfig()
     {
         _lazyChangeDiscriminatorMaps = new Lazy<ChangeDiscriminatorMaps>(BuildChangeDiscriminatorMaps);

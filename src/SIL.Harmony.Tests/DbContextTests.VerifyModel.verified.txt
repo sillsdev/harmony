@@ -3,12 +3,10 @@
     Properties: 
       Id (Guid) Required PK Index AfterSave:Throw ValueGenerated.OnAdd
       ClientId (Guid) Required
-      Hash (string) Required
       IsSnapshotCheckpoint (bool) Required
       Metadata (CommitMetadata) Required
         Annotations: 
           Relational:ColumnType: jsonb
-      ParentHash (string) Required
     Navigations: 
       ChangeEntities (List<ChangeEntity<IChange>>) Collection ToDependent ChangeEntity<IChange>
       Snapshots (List<ObjectSnapshot>) Collection ToDependent ObjectSnapshot Inverse: Commit
@@ -150,7 +148,7 @@
       Id PK
     Foreign keys: 
       Definition {'SnapshotId'} -> ObjectSnapshot {'Id'} Unique SetNull
-      Definition {'WordId'} -> Word {'Id'} Required Cascade
+      Definition {'WordId'} -> Word {'Id'} Required
     Indexes: 
       SnapshotId Unique
       WordId
@@ -164,15 +162,17 @@
   EntityType: Example
     Properties: 
       Id (Guid) Required PK AfterSave:Throw ValueGenerated.OnAdd
-      DefinitionId (Guid) Required
+      DefinitionId (Guid) Required FK Index
       DeletedAt (DateTimeOffset?)
       SnapshotId (no field, Guid?) Shadow FK Index
       YTextBlob (no field, string) Required
     Keys: 
       Id PK
     Foreign keys: 
+      Example {'DefinitionId'} -> Definition {'Id'} Required
       Example {'SnapshotId'} -> ObjectSnapshot {'Id'} Unique SetNull
     Indexes: 
+      DefinitionId
       SnapshotId Unique
     Annotations: 
       Relational:FunctionName: 
@@ -219,7 +219,7 @@
     Keys: 
       Id PK
     Foreign keys: 
-      Word {'AntonymId'} -> Word {'Id'} SetNull ToPrincipal: Antonym
+      Word {'AntonymId'} -> Word {'Id'} ToPrincipal: Antonym
       Word {'SnapshotId'} -> ObjectSnapshot {'Id'} Unique SetNull
     Indexes: 
       AntonymId
@@ -242,8 +242,8 @@
       Id PK
     Foreign keys: 
       WordTag {'SnapshotId'} -> ObjectSnapshot {'Id'} Unique SetNull
-      WordTag {'TagId'} -> Tag {'Id'} Required Cascade
-      WordTag {'WordId'} -> Word {'Id'} Required Cascade
+      WordTag {'TagId'} -> Tag {'Id'} Required
+      WordTag {'WordId'} -> Word {'Id'} Required
     Indexes: 
       SnapshotId Unique
       TagId
@@ -256,4 +256,4 @@
       Relational:ViewName: 
       Relational:ViewSchema: 
 Annotations: 
-  ProductVersion: 11.0.0
+  ProductVersion: 11.0.1

@@ -24,16 +24,9 @@ public class HarmonyConfig
     internal static readonly ProjectedEntitiesChangedDelegate DefaultOnProjectedEntitiesChanged =
         static _ => ValueTask.CompletedTask;
 
-    public int PrefetchSnapshotsBreakpoint { get; set; } = 220; //not exactly sure the right number, but 200 is slower with the query, in release builds
-
     public ProjectedEntitiesChangedDelegate OnProjectedEntitiesChanged { get; set; } =
         DefaultOnProjectedEntitiesChanged;
 
-    /// <summary>
-    /// After adding any commit validate the commit history.
-    /// Not great for performance but good for testing, so off by default.
-    /// </summary>
-    public bool AlwaysValidateCommits { get; set; }
     /// <summary>
     /// Bounds how far back a replay of an out-of-order commit resumes, in changes. Lower keeps more snapshots (more
     /// storage, cheaper replay); higher keeps fewer. The only dial in the snapshot checkpoint design.

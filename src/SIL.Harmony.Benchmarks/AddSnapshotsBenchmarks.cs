@@ -57,7 +57,7 @@ public class AddSnapshotsBenchmarks
     [GlobalSetup]
     public void GlobalSetup()
     {
-        _template = new DataModelTestBase(alwaysValidate: false, performanceTest: true);
+        _template = new DataModelTestBase(performanceTest: true);
         var clientId = Guid.NewGuid();
 
         List<Commit> seed;
@@ -109,7 +109,7 @@ public class AddSnapshotsBenchmarks
     [IterationSetup]
     public void IterationSetup()
     {
-        _local = _template.ForkDatabase(alwaysValidate: false);
+        _local = _template.ForkDatabase();
         _repository = _local.CreateRepository();
 
         // Load the measured commits fresh from the fork (tracked) so AddSnapshots resolves their Commit navigation

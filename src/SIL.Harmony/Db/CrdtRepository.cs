@@ -195,21 +195,24 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
 
     public async Task DeleteSnapshotsAfter(Commit commit)
     {
+        await SnapshotsAfter(commit).ExecuteDeleteAsync();
+    }
+
+    private IQueryable<ObjectSnapshot> SnapshotsAfter(Commit commit)
+    {
         //going through the commits the snapshots hang off beats filtering the snapshots themselves: the sort key lives
         //on Commits, so the direct form has to join every snapshot row to its commit
         var staleCommitIds = Commits.WhereAfter(commit).Select(c => c.Id);
-        await Snapshots.Where(s => staleCommitIds.Contains(s.CommitId)).ExecuteDeleteAsync();
+        return Snapshots.Where(s => staleCommitIds.Contains(s.CommitId));
     }
 
     public async Task DeleteSnapshotsAndProjectedTables()
     {
         if (_crdtConfig.Value.EnableProjectedTables)
         {
-            //dependents first: ExecuteDelete never sees EF's client side fixup, so only a database level cascade
-            //saves a table deleted before the rows pointing at it. The insert order is principals first, so reverse it
-            var orderedTypes = FastProjection.OrderTypesByDependency(_dbContext.Model, _crdtConfig.Value.ObjectTypes);
-            orderedTypes.Reverse();
-            foreach (var objectType in orderedTypes)
+            //the tables are emptied in no particular order, so a row can point at one already deleted until its own delete
+            await FastProjection.DeferForeignKeyChecks(_dbContext);
+            foreach (var objectType in _crdtConfig.Value.ObjectTypes)
             {
                 await (Task)deleteProjectedTableMethod.MakeGenericMethod(objectType)
                     .Invoke(null, [_dbContext])!;
@@ -279,6 +282,19 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
         await dbContext.Set<T>().ExecuteDeleteAsync();
     }
 
+    /// <summary>
+    /// The current snapshot of every entity whose current snapshot <see cref="DeleteSnapshotsAfter"/> is about to delete
+    /// when a replay resumes from <paramref name="resumeFrom"/>. Every other entity's current snapshot survives the
+    /// delete, so the replay's baseline still has it.
+    /// </summary>
+    public async Task<Dictionary<Guid, ObjectSnapshot>> CurrentSnapshotsRewoundBy(CheckpointCommit resumeFrom)
+    {
+        var rewoundEntityIds = await SnapshotsAfter(resumeFrom.Commit).Select(s => s.EntityId).Distinct().ToListAsync();
+        if (rewoundEntityIds.Count == 0) return [];
+        return await DbSnapshotView.CurrentSnapshotsQuery(_dbContext, upToInclusive: null, CandidateFilter.EntityIds(rewoundEntityIds))
+            .ToDictionaryAsync(s => s.EntityId);
+    }
+
     public IQueryable<Commit> CurrentCommits()
     {
         return Commits.DefaultOrder();
@@ -300,22 +316,14 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
                 s.CommitId,
                 s.IsRoot,
                 s.Commit.HybridDateTime,
-                s.Commit.Hash,
                 s.EntityIsDeleted))
             .AsNoTracking()
             .AsAsyncEnumerable();
         return snapshots;
     }
 
-    public async Task<Commit?> FindCommitByHash(string hash)
-    {
-        return await Commits.SingleOrDefaultAsync(c => c.Hash == hash);
-    }
-
     public async Task<Commit?> FindPreviousCommit(Commit commit)
     {
-        //can't trust the parentHash actually, so we can't do this.
-        // if (!string.IsNullOrWhiteSpace(commit.ParentHash)) return await FindCommitByHash(commit.ParentHash);
         return await Commits.WhereBefore(commit)
             .DefaultOrderDescending()
             .AsNoTracking()
@@ -390,7 +398,10 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     /// <summary>
     /// Saves the snapshots and, with them, which commits a later replay can resume from.
     /// </summary>
-    public Task AddSnapshots(IEnumerable<ObjectSnapshot> snapshots, IReadOnlyList<CheckpointFlag> checkpointFlags)
+    /// <param name="preBatchSnapshots">becomes <see cref="ProjectedEntityChange.Previous"/>; null leaves it null</param>
+    public Task AddSnapshots(IEnumerable<ObjectSnapshot> snapshots,
+        IReadOnlyList<CheckpointFlag> checkpointFlags,
+        IReadOnlyDictionary<Guid, ObjectSnapshot?>? preBatchSnapshots = null)
     {
         //the commits are tracked, so this rides along on the save below
         foreach (var (commit, isCheckpoint) in checkpointFlags)
@@ -402,10 +413,10 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
         return _fastProjection.AddSnapshotsRawAsync(
             _dbContext,
             snapshotList,
-            notify ? NotifyProjectedChanges : null);
+            notify ? latest => NotifyProjectedChanges(latest, preBatchSnapshots) : null);
     }
 
-    private bool ShouldNotifyProjectedChanges()
+    internal bool ShouldNotifyProjectedChanges()
     {
         if (!_crdtConfig.Value.EnableProjectedTables) return false;
         if (_interceptors.Length > 0) return true;
@@ -414,7 +425,8 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
             HarmonyConfig.DefaultOnProjectedEntitiesChanged);
     }
 
-    private async ValueTask NotifyProjectedChanges(IReadOnlyCollection<ObjectSnapshot> latest)
+    private async ValueTask NotifyProjectedChanges(IReadOnlyCollection<ObjectSnapshot> latest,
+        IReadOnlyDictionary<Guid, ObjectSnapshot?>? preBatchSnapshots)
     {
         var changes = new List<ProjectedEntityChange>(latest.Count);
         foreach (var snapshot in latest)
@@ -426,7 +438,11 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
                 EntityId = snapshot.EntityId,
                 ClrType = entity.GetType(),
                 Kind = snapshot.EntityIsDeleted ? ProjectedChangeKind.Delete : ProjectedChangeKind.Upsert,
-                Snapshot = snapshot
+                Snapshot = snapshot,
+                Previous = preBatchSnapshots?.GetValueOrDefault(snapshot.EntityId) is { EntityIsDeleted: false } previous
+                    && previous.Entity.DbObject.GetType() == entity.GetType()
+                    ? previous.Entity.DbObject
+                    : null
             });
         }
 
@@ -483,35 +499,15 @@ internal class CrdtRepository : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="AddCommits"/>
     public Task<ReplayWindow> AddCommit(Commit commit) => AddCommits([commit]);
 
-    /// <summary>
-    /// Adds commits to the database. If any of the new commits were authored before any commits that
-    /// are already in the database, then history will be rewritten by updating those commit hashes.
-    /// </summary>
-    /// <returns>what the caller must replay to bring the snapshots back in line</returns>
+    /// <summary>Adds commits to the database.</summary>
+    /// <returns>what the caller must replay to bring the snapshots back in line: it reaches back past the oldest new commit</returns>
     public async Task<ReplayWindow> AddCommits(IEnumerable<Commit> commits)
     {
         var newCommits = commits as IReadOnlyCollection<Commit> ?? commits.ToArray();
         if (newCommits.Count == 0) return new ReplayWindow(null, []);
-        //resolving the resume point before loading is what keeps this to one query: the window always reaches
-        //back past the oldest added commit, so it covers the commits needing a rehash too
-        var resumeFrom = await FindCheckpointBefore(newCommits.MinBy(c => c.CompareKey)!);
-        var commitsToApply = (await GetCommitsAfter(resumeFrom)).UnionBy(newCommits, c => c.Id).ToSortedSet();
-        //we're inserting commits in the past/rewriting history, so we need to update the previous commit hashes
-        //(We unnecessarily rehash any non-new commits that come after the resume checkpoint. That's ok)
-        UpdateCommitHashes(commitsToApply, resumeFrom?.Commit);
         _dbContext.AddRange(newCommits);
         await _dbContext.SaveChangesAsync();
-        return new ReplayWindow(resumeFrom, commitsToApply);
-    }
-
-    private void UpdateCommitHashes(SortedSet<Commit> commits, Commit? parentCommit)
-    {
-        var previousCommitHash = parentCommit?.Hash ?? CommitBase.NullParentHash;
-        foreach (var commit in commits)
-        {
-            commit.SetParentHash(previousCommitHash);
-            previousCommitHash = commit.Hash;
-        }
+        return await ReplayWindowFrom(newCommits.MinBy(c => c.CompareKey)!);
     }
 
     public HybridDateTime? GetLatestDateTime()

@@ -525,6 +525,43 @@ public class ModelVersionTests() : DataModelTestBase(configure: OldApp)
     }
 
     [Fact]
+    public async Task DowngradeWithAnInterceptorDoesNotReadSnapshotsOfUnknownEntityTypes()
+    {
+        var interceptor = new RecordingInterceptor();
+        void WithInterceptor(IServiceCollection services) => services.AddScoped<IProjectedEntityInterceptor>(_ => interceptor);
+        await using var newApp = ForkDatabase(services => { NewApp(services); WithInterceptor(services); });
+        await newApp.ModelVersionService.ReconcileModelVersions();
+        var wordId = Guid.NewGuid();
+        var tagId = Guid.NewGuid();
+        await newApp.WriteNextChange(new NewWordChange(wordId, "hello"));
+        await newApp.WriteNextChange(new SetTagChange(tagId, "tag"));
+        //as a newer build that added an entity type would leave it
+        var rewritten = await newApp.DbContext.Database.ExecuteSqlAsync(
+            $"""UPDATE "Snapshots" SET "Entity" = json_set("Entity", '$."$type"', 'EntityFromANewerBuild') WHERE "EntityId" = {tagId}""",
+            TestContext.Current.CancellationToken);
+        rewritten.Should().Be(1);
+
+        await using var oldApp = newApp.ForkDatabase(services => { OldApp(services); WithInterceptor(services); });
+        interceptor.Changes.Clear();
+        var result = await oldApp.ModelVersionService.ReconcileModelVersions();
+
+        result.FullRegeneration.Should().BeTrue();
+        interceptor.Changes.Should().NotBeEmpty().And.OnlyContain(change => change.Previous == null);
+        (await oldApp.DataModel.GetLatest<Word>(wordId)).Should().NotBeNull();
+    }
+
+    private sealed class RecordingInterceptor : IProjectedEntityInterceptor
+    {
+        public List<ProjectedEntityChange> Changes { get; } = [];
+
+        public ValueTask OnProjectedEntitiesChanged(ProjectedEntityBatch batch)
+        {
+            Changes.AddRange(batch.Changes);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Fact]
     public async Task DowngradeToAnAppWithoutAChangeTypeRemovesItsEntities()
     {
         await using var newApp = ForkDatabase(AddingChangeType<SetTagChange>);

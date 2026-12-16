@@ -31,8 +31,6 @@
         IsRoot: true
       }
     ],
-    Hash: Hash_1,
-    ParentHash: Hash_Empty,
     IsSnapshotCheckpoint: true,
     ChangeEntities: [
       {

@@ -31,6 +31,9 @@ public class AppDbContext: DbContext {
 > [!TIP]
 > [`SampleDbContext`](src/Crdt.Sample/SampleDbContext.cs) has a full example of how to setup the DbContext.
 
+> [!NOTE]
+> Harmony's tables can change between versions, for example a new index on `Snapshots`, so add an EF migration after upgrading.
+
 
 ### Register CRDT services
 Harmony provides the [`DataModel`](src/Crdt/DataModel.cs) class as the main way the application will interact with the CRDT model. You first need to register it with the IoC container.

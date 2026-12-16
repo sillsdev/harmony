@@ -15,6 +15,13 @@ internal interface ISnapshotView
     Task PreloadAsync(IReadOnlyCollection<Guid> entityIds);
     /// <summary>fetches every entity in one query, so every later read is a cache hit</summary>
     Task PreloadAllAsync();
+    /// <summary>
+    /// Entities whose referrers will probably be looked up. A view may fetch them together with the next lookup it
+    /// can't answer, instead of one query per lookup. Only a hint: the results are the same either way.
+    /// </summary>
+    void ExpectReferenceLookups(IEnumerable<Guid> entityIds)
+    {
+    }
 
     /// <summary>snapshots whose entity holds a reference to <paramref name="entityId"/></summary>
     IAsyncEnumerable<ObjectSnapshot> WhereReferences(Guid entityId, bool includeDeleted) =>
@@ -54,7 +61,27 @@ internal sealed class CandidateFilter
     /// which is how EF binds the parameter, so the text match finds every snapshot json_each would.
     /// </summary>
     public static CandidateFilter References(Guid entityId) =>
-        AnySnapshot($"instr(\"References\", {ValuePlaceholder}) > 0", entityId);
+        AnySnapshot($"\"References\" <> '[]' AND instr(\"References\", {ValuePlaceholder}) > 0", entityId);
+
+    /// <summary>
+    /// Entities with any snapshot whose references contain one of the ids, in one pass over the index. Parsing each
+    /// row's references costs about as much as 7 text matches, so fewer ids are matched as text.
+    /// </summary>
+    public static CandidateFilter ReferencesAny(IReadOnlyCollection<Guid> entityIds)
+    {
+        if (entityIds.Count <= 6)
+        {
+            //SQLite evaluates json_extract on the parameter once, not per row
+            var matches = string.Join(" OR ", Enumerable.Range(0, entityIds.Count)
+                .Select(i => $"instr(\"References\", json_extract({ValuePlaceholder}, '$[{i}]')) > 0"));
+            return AnySnapshot($"\"References\" <> '[]' AND ({matches})", entityIds.ToArray());
+        }
+
+        return new($"""
+                    SELECT "rs"."EntityId" FROM "Snapshots" AS "rs", json_each("rs"."References") AS "r"
+                    WHERE "rs"."References" <> '[]' AND "r"."value" IN (SELECT "value" FROM json_each({ValuePlaceholder}))
+                    """, entityIds.ToArray());
+    }
 
     public static CandidateFilter TypeName(string typeName) => AnySnapshot($"\"TypeName\" = {ValuePlaceholder}", typeName);
 
@@ -94,6 +121,9 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
     private readonly Dictionary<Guid, ObjectSnapshot?> _cache = [];
     /// <summary>set once <see cref="PreloadAllAsync"/> has run: from then on anything missing from <see cref="_cache"/> does not exist</summary>
     private bool _complete;
+    /// <summary>for each id looked up, the entities whose newest snapshot references it; each one's snapshot is in <see cref="_cache"/></summary>
+    private readonly Dictionary<Guid, List<Guid>> _referrers = [];
+    private readonly HashSet<Guid> _expectedReferenceLookups = [];
 
     /// <summary>the format item <see cref="CurrentSnapshotsQuery"/> binds <see cref="CandidateFilter.Value"/> to</summary>
     internal const string CandidateValuePlaceholder = "{3}";
@@ -132,6 +162,68 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
         {
             yield return snapshot;
         }
+    }
+
+    public void ExpectReferenceLookups(IEnumerable<Guid> entityIds)
+    {
+        if (_complete) return;
+        foreach (var entityId in entityIds)
+        {
+            if (!_referrers.ContainsKey(entityId)) _expectedReferenceLookups.Add(entityId);
+        }
+    }
+
+    public async IAsyncEnumerable<ObjectSnapshot> WhereReferences(Guid entityId, bool includeDeleted)
+    {
+        if (_complete)
+        {
+            await foreach (var snapshot in Where(s => (includeDeleted || !s.EntityIsDeleted) && s.References.Contains(entityId)))
+            {
+                yield return snapshot;
+            }
+
+            yield break;
+        }
+
+        if (!_referrers.TryGetValue(entityId, out var referrers))
+        {
+            await LoadReferrers(entityId);
+            referrers = _referrers[entityId];
+        }
+
+        foreach (var referrerId in referrers)
+        {
+            var snapshot = _cache[referrerId]!;
+            if (includeDeleted || !snapshot.EntityIsDeleted) yield return snapshot;
+        }
+    }
+
+    /// <summary>
+    /// Looks up the referrers of <paramref name="entityId"/> and of every expected lookup in one query. The candidate
+    /// filter matches any snapshot, so the referrers are decided from each entity's newest snapshot, as
+    /// <see cref="ISnapshotView.WhereReferences"/> does. A single id keeps the cheaper text match.
+    /// </summary>
+    private async Task LoadReferrers(Guid entityId)
+    {
+        var wasExpected = _expectedReferenceLookups.Contains(entityId);
+        var found = new Dictionary<Guid, List<Guid>>(_expectedReferenceLookups.Select(id => KeyValuePair.Create(id, new List<Guid>())));
+        found.TryAdd(entityId, []);
+        var filter = found.Count == 1 ? CandidateFilter.References(entityId) : CandidateFilter.ReferencesAny(found.Keys);
+        await foreach (var snapshot in CurrentSnapshotsQuery(dbContext, upToInclusive, filter).Include(s => s.Commit).AsAsyncEnumerable())
+        {
+            _cache.TryAdd(snapshot.EntityId, snapshot);
+            foreach (var reference in snapshot.References.Distinct())
+            {
+                if (found.TryGetValue(reference, out var referrers)) referrers.Add(snapshot.EntityId);
+            }
+        }
+
+        //only once the query completed: a failure must not leave the ids looking like they have no referrers
+        _expectedReferenceLookups.Clear();
+        foreach (var (id, referrers) in found) _referrers[id] = referrers;
+        // a delete cascade looks up the referrers of the referrers it deletes, a level at a time; a lookup nobody
+        // expected isn't part of one
+        ExpectReferenceLookups(found.Where(f => wasExpected || f.Key != entityId).SelectMany(f => f.Value));
     }
 
     public async IAsyncEnumerable<ObjectSnapshot> All()

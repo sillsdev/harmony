@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using SIL.Harmony.Changes;
 using SIL.Harmony.Config;
 using SIL.Harmony.Db;
 
@@ -105,7 +106,20 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
     /// </summary>
     public async Task PreloadTouched(ISnapshotView baseline, IEnumerable<Commit> commits)
     {
-        var entityIds = commits.SelectMany(c => c.ChangeEntities.Select(ce => ce.EntityId)).ToHashSet();
-        await baseline.PreloadAsync(entityIds);
+        var changes = commits.SelectMany(c => c.ChangeEntities).ToArray();
+        await baseline.PreloadAsync(changes.Select(ce => ce.EntityId).ToHashSet());
+        // Only DeleteChange: a change that edits an entity many others reference would otherwise pull in all of them.
+        // A delete by any other change still works, with a lookup of its own.
+        baseline.ExpectReferenceLookups(changes.Where(ce => IsDeleteChange(ce.Change)).Select(ce => ce.EntityId));
+    }
+
+    private static bool IsDeleteChange(IChange change)
+    {
+        for (var type = change.GetType(); type is not null; type = type.BaseType)
+        {
+            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(DeleteChange<>)) return true;
+        }
+
+        return false;
     }
 }

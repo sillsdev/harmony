@@ -69,6 +69,9 @@ public class WriteQueryPlanTests
                 "SCAN r VIRTUAL TABLE INDEX 1:",
                 "SCAN json_each VIRTUAL TABLE INDEX 1:",
                 "SCAN CONSTANT ROW",
+                //the json arrays of each newest snapshot's references and of the looked up ids
+                "SCAN r EXISTS VIRTUAL TABLE INDEX 1:",
+                "SCAN i VIRTUAL TABLE INDEX 1:",
             ]);
     }
 

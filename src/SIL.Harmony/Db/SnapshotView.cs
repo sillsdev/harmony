@@ -121,8 +121,8 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
     private readonly Dictionary<Guid, ObjectSnapshot?> _cache = [];
     /// <summary>set once <see cref="PreloadAllAsync"/> has run: from then on anything missing from <see cref="_cache"/> does not exist</summary>
     private bool _complete;
-    /// <summary>for each id looked up, the entities whose newest snapshot references it; each one's snapshot is in <see cref="_cache"/></summary>
-    private readonly Dictionary<Guid, List<Guid>> _referrers = [];
+    /// <summary>for each id looked up, the newest snapshots that reference it</summary>
+    private readonly Dictionary<Guid, List<ObjectSnapshot>> _referrers = [];
     private readonly HashSet<Guid> _expectedReferenceLookups = [];
 
     /// <summary>the format item <see cref="CurrentSnapshotsQuery"/> binds <see cref="CandidateFilter.Value"/> to</summary>
@@ -191,9 +191,8 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
             referrers = _referrers[entityId];
         }
 
-        foreach (var referrerId in referrers)
+        foreach (var snapshot in referrers)
         {
-            var snapshot = _cache[referrerId]!;
             if (includeDeleted || !snapshot.EntityIsDeleted) yield return snapshot;
         }
     }
@@ -206,15 +205,19 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
     private async Task LoadReferrers(Guid entityId)
     {
         var wasExpected = _expectedReferenceLookups.Contains(entityId);
-        var found = new Dictionary<Guid, List<Guid>>(_expectedReferenceLookups.Select(id => KeyValuePair.Create(id, new List<Guid>())));
+        var found = new Dictionary<Guid, List<ObjectSnapshot>>(_expectedReferenceLookups.Select(id => KeyValuePair.Create(id, new List<ObjectSnapshot>())));
         found.TryAdd(entityId, []);
-        var filter = found.Count == 1 ? CandidateFilter.References(entityId) : CandidateFilter.ReferencesAny(found.Keys);
-        await foreach (var snapshot in CurrentSnapshotsQuery(dbContext, upToInclusive, filter).Include(s => s.Commit).AsAsyncEnumerable())
+        var ids = found.Keys.ToArray();
+        var filter = ids.Length == 1 ? CandidateFilter.References(entityId) : CandidateFilter.ReferencesAny(ids);
+        //the newest snapshot is filtered in SQL, so one that no longer references any id is never deserialized
+        var query = CurrentSnapshotsQuery(dbContext, upToInclusive, filter)
+            .Where(s => s.References.Any(r => EF.Parameter(ids).Contains(r)));
+        await foreach (var snapshot in query.Include(s => s.Commit).AsAsyncEnumerable())
         {
             _cache.TryAdd(snapshot.EntityId, snapshot);
             foreach (var reference in snapshot.References.Distinct())
             {
-                if (found.TryGetValue(reference, out var referrers)) referrers.Add(snapshot.EntityId);
+                if (found.TryGetValue(reference, out var referrers)) referrers.Add(snapshot);
             }
         }
 
@@ -223,7 +226,7 @@ internal sealed class DbSnapshotView(ICrdtDbContext dbContext, Commit? upToInclu
         foreach (var (id, referrers) in found) _referrers[id] = referrers;
         // a delete cascade looks up the referrers of the referrers it deletes, a level at a time; a lookup nobody
         // expected isn't part of one
-        ExpectReferenceLookups(found.Where(f => wasExpected || f.Key != entityId).SelectMany(f => f.Value));
+        ExpectReferenceLookups(found.Where(f => wasExpected || f.Key != entityId).SelectMany(f => f.Value.Select(s => s.EntityId)));
     }
 
     public async IAsyncEnumerable<ObjectSnapshot> All()

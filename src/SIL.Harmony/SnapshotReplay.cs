@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using SIL.Harmony.Changes;
 using SIL.Harmony.Config;
 using SIL.Harmony.Db;
 
@@ -100,12 +101,15 @@ internal class SnapshotReplay(IOptions<HarmonyConfig> config, ILogger<SnapshotWo
     }
 
     /// <summary>
-    /// One query for every entity the commits touch. Not worth skipping for small batches: a lookup per entity saves
-    /// at most ~0.2ms on a single-entity write and is slower from 2 entities up.
+    /// One query for every entity the commits touch, and one for what references the entities they delete. Not worth
+    /// skipping for small batches: a lookup per entity saves at most ~0.2ms on a single-entity write and is slower from 2
+    /// entities up.
     /// </summary>
     public async Task PreloadTouched(ISnapshotView baseline, IEnumerable<Commit> commits)
     {
-        var entityIds = commits.SelectMany(c => c.ChangeEntities.Select(ce => ce.EntityId)).ToHashSet();
-        await baseline.PreloadAsync(entityIds);
+        var changes = commits.SelectMany(c => c.ChangeEntities).ToArray();
+        await baseline.PreloadAsync(changes.Select(ce => ce.EntityId).ToHashSet());
+        //each delete looks up what references the deleted entity; a cascaded delete still looks up on its own
+        await baseline.PreloadReferrersAsync(changes.Where(ce => ce.Change is IDeleteChange).Select(ce => ce.EntityId).ToHashSet());
     }
 }

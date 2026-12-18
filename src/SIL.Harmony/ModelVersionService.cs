@@ -21,6 +21,8 @@ internal class ModelVersionService(
     /// <see cref="OpaqueChange"/> when the older app doesn't know their type. After an upgrade those changes are replayed,
     /// from the oldest commit with a change whose version a new model version invalidates.
     /// A major version, or a downgrade, regenerates all snapshots.
+    /// The first call on a database, and any call after an older model version, also fills <see cref="SnapshotReference"/>
+    /// rows from the snapshots stored without them.
     /// Call this when opening a database, before using it. Querying changes by type is SQLite only.
     /// </summary>
     /// <exception cref="InvalidOperationException">a model version that was already applied to this database was modified</exception>
@@ -35,11 +37,16 @@ internal class ModelVersionService(
         var storedVersion = stored?.Version ?? 0;
         var current = Config.ModelVersions;
         var currentVersion = Config.CurrentModelVersion;
+        //an older app stamps its lower version and writes snapshots without reference rows, so refill after it
+        await repo.BackfillSnapshotReferences(evenIfDone: stored is not null && storedVersion < currentVersion);
         if (stored is not null)
         {
             EnsureAppliedVersionsUnchanged(stored, current);
             if (storedVersion == currentVersion)
+            {
+                await transaction.CommitAsync();
                 return new ModelVersionReconcileResult(storedVersion, currentVersion, false, null);
+            }
         }
 
         var fullRegeneration = false;

@@ -99,6 +99,23 @@
       Relational:TableName: Snapshots
       Relational:ViewName: 
       Relational:ViewSchema: 
+  EntityType: SnapshotReference
+    Properties: 
+      SnapshotId (Guid) Required PK FK Index AfterSave:Throw
+      ReferencedId (Guid) Required PK Index AfterSave:Throw
+    Keys: 
+      SnapshotId, ReferencedId PK
+    Foreign keys: 
+      SnapshotReference {'SnapshotId'} -> ObjectSnapshot {'Id'} Required Cascade
+    Indexes: 
+      ReferencedId, SnapshotId
+    Annotations: 
+      Relational:FunctionName: 
+      Relational:Schema: 
+      Relational:SqlQuery: 
+      Relational:TableName: SnapshotReferences
+      Relational:ViewName: 
+      Relational:ViewSchema: 
   EntityType: LocalResource
     Properties: 
       Id (Guid) Required PK AfterSave:Throw ValueGenerated.OnAdd

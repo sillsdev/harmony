@@ -4,7 +4,7 @@ CRDT library for .NET: offline-first apps record changes as commits, and Harmony
 
 ## Layout
 
-`harmony.slnx` at the root (there is no `.sln`). Every project targets net10.0; shared settings live in `src/Directory.Build.props`.
+`harmony.slnx` at the root (there is no `.sln`). Every project targets net11.0; shared settings live in `src/Directory.Build.props`.
 
 | Project | Role |
 |---|---|
@@ -22,7 +22,7 @@ Run every command from the repo root with repo-relative paths. Worktrees live in
 
 ## Build and test
 
-`global.json` pins the 10.0 SDK band (`rollForward: latestFeature`), matching CI. A `NETSDK1057` preview banner means the pin is being bypassed.
+`global.json` pins the 11.0 SDK band (`rollForward: latestFeature`), matching CI. A `NETSDK1057` preview banner means the pin is being bypassed.
 
 The build treats every warning as an error and enforces `.editorconfig` style (`EnforceCodeStyleInBuild`), so a clean local build matches the Format CI job. Fix warnings rather than suppressing them; a suppression needs a one-line reason beside it.
 

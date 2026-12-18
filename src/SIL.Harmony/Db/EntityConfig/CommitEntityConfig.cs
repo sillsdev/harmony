@@ -1,5 +1,4 @@
 using System.Text.Json;
-using EFCore.ComplexIndexes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -23,20 +22,16 @@ public class CommitEntityConfig : IEntityTypeConfiguration<Commit>
                 hybridEntity.Property(h => h.Counter).HasColumnName("Counter");
             });
         // Supports Harmony's DefaultOrder (ASC) directly and DefaultOrderDescending via reverse scan.
-        // EF Core 10 cannot express indexes mixing ComplexProperty members + scalars (efcore#11336, targeted for 11).
-        // We use EFCore.ComplexIndexes instead. Both Harmony sorts are uniform-direction, so a single
-        // ASC index covers both — SQLite and Postgres reverse-scan it for the descending case.
-        builder.HasComplexCompositeIndex(
-            c => new { c.HybridDateTime.DateTime, c.HybridDateTime.Counter, c.Id },
-            indexName: "IX_Commits_DateTime_Counter_Id");
+        // Both Harmony sorts are uniform-direction, so a single ASC index covers both — SQLite and
+        // Postgres reverse-scan it for the descending case.
+        // Name, columns and filter match what EFCore.ComplexIndexes created before EF Core 11; changing them
+        // gives every existing database a different schema.
+        builder.HasIndex(c => new { c.HybridDateTime.DateTime, c.HybridDateTime.Counter, c.Id },
+            "IX_Commits_DateTime_Counter_Id");
         // Ordering-only: a leading bool column can't seek, so filter on it instead.
-        builder.HasComplexCompositeIndex(
-            c => new { c.HybridDateTime.DateTime, c.HybridDateTime.Counter, c.Id },
-            index =>
-            {
-                index.HasName("IX_Commits_Checkpoint");
-                index.HasFilter("\"IsSnapshotCheckpoint\"");
-            });
+        builder.HasIndex(c => new { c.HybridDateTime.DateTime, c.HybridDateTime.Counter, c.Id },
+                "IX_Commits_Checkpoint")
+            .HasFilter("\"IsSnapshotCheckpoint\"");
         builder.Property(c => c.Metadata)
             .HasColumnType("jsonb")
             .HasConversion(

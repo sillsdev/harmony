@@ -21,10 +21,10 @@ jobs:
 
       - name: Build & test
         run: >-
-          dotnet test --configuration Release --report-github --
+          dotnet test --configuration Release --report-github
+          --results-directory ${{ github.workspace }}/coverage-results --
           --coverage --coverage-output-format cobertura
           --coverage-output coverage.cobertura.xml
-          --results-directory ${{ github.workspace }}/coverage-results
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() }}
         uses: codecov/codecov-action@v5

@@ -66,6 +66,21 @@ public class DataModelTestBase : CommitTestBase, IAsyncLifetime
         return ForkDatabase(_configure);
     }
 
+    /// <summary>a copy of this database in a temp file, so reads go through the file rather than memory</summary>
+    public DataModelTestBase ForkDatabaseToFile()
+    {
+        var dbFile = new TempDbFile();
+        using (var connection = new SqliteConnection(dbFile.ConnectionString))
+        {
+            connection.Open();
+            if (DbContext.Database.GetDbConnection() is not SqliteConnection existingConnection) throw new InvalidOperationException("Database is not SQLite");
+            existingConnection.BackupDatabase(connection);
+        }
+        var fork = new DataModelTestBase(dbFile, _configure, _performanceTest);
+        fork.SetCurrentDate(CurrentDate);
+        return fork;
+    }
+
     /// <summary>a copy of this database opened with a different config, like a newer or older version of the app</summary>
     public DataModelTestBase ForkDatabase(Action<IServiceCollection>? configure)
     {

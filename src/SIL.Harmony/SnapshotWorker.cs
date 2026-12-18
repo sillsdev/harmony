@@ -24,6 +24,8 @@ internal class SnapshotWorker : ISnapshotView
     /// <summary>superseded snapshots the policy says must still be persisted</summary>
     private readonly List<ObjectSnapshot> _keptSupersededSnapshots = [];
     private readonly Dictionary<Guid, ObjectSnapshot?> _baselineSnapshots = [];
+    /// <summary>for each referenced id, the entities with a snapshot in this replay that referenced it; checked against the latest snapshot</summary>
+    private readonly Dictionary<Guid, HashSet<Guid>> _batchReferrers = [];
 
     /// <param name="baseline">the snapshots the commits are applied on top of</param>
     /// <param name="policy">which commits throw <see cref="CommitValidationException"/> when a change targets an
@@ -217,6 +219,8 @@ internal class SnapshotWorker : ISnapshotView
             .ToArrayAsync();
         // incremental replay and regeneration list snapshots in different orders; sorting makes them cascade alike
         Array.Sort(toRemoveRefFrom);
+        // a referrer that deletes itself below looks up its own referrers, so they are fetched together
+        _baseline.ExpectReferenceLookups(toRemoveRefFrom);
 
         var commit = context.Commit;
         foreach (var entityId in toRemoveRefFrom)
@@ -257,6 +261,11 @@ internal class SnapshotWorker : ISnapshotView
         }
 
         _latestSnapshots[newSnapshot.EntityId] = newSnapshot;
+        foreach (var reference in newSnapshot.References)
+        {
+            if (!_batchReferrers.TryGetValue(reference, out var referrers)) _batchReferrers[reference] = referrers = [];
+            referrers.Add(newSnapshot.EntityId);
+        }
     }
 
     public async ValueTask<ObjectSnapshot?> GetAsync(Guid entityId)
@@ -286,6 +295,26 @@ internal class SnapshotWorker : ISnapshotView
             yield return snapshot;
         }
     }
+
+    public async IAsyncEnumerable<ObjectSnapshot> WhereReferences(Guid entityId, bool includeDeleted)
+    {
+        if (_batchReferrers.TryGetValue(entityId, out var referrers))
+        {
+            foreach (var referrerId in referrers)
+            {
+                var snapshot = _latestSnapshots[referrerId];
+                if ((includeDeleted || !snapshot.EntityIsDeleted) && snapshot.References.Contains(entityId)) yield return snapshot;
+            }
+        }
+
+        await foreach (var snapshot in _baseline.WhereReferences(entityId, includeDeleted))
+        {
+            if (_latestSnapshots.ContainsKey(snapshot.EntityId)) continue;
+            yield return snapshot;
+        }
+    }
+
+    public void ExpectReferenceLookups(IEnumerable<Guid> entityIds) => _baseline.ExpectReferenceLookups(entityIds);
 
     public async IAsyncEnumerable<ObjectSnapshot> All()
     {

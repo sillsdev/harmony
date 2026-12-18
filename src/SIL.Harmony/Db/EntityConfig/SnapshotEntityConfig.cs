@@ -13,6 +13,8 @@ public class SnapshotEntityConfig(JsonSerializerOptions jsonSerializerOptions) :
         builder.HasKey(s => s.Id);
         builder.HasIndex(s => new { s.CommitId, s.EntityId }).IsUnique();
         builder.HasIndex(s => s.EntityId);
+        //covers the referrer lookups, so they scan this index instead of the table and its Entity json
+        builder.HasIndex(s => new { s.References, s.EntityId }).HasFilter("\"References\" <> '[]'");
         builder
             .HasOne(s => s.Commit)
             .WithMany(c => c.Snapshots)

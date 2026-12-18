@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -62,8 +63,12 @@ public class HarmonyConfig
     /// instances, table/column names, converters, and provider-delimited SQL: a single config can be
     /// paired with more than one EF model (multiple <see cref="ICrdtDbContext"/> types or providers),
     /// so keying by CLR type alone could hand one model metadata built from another.
+    /// Both model caches are weak, so they don't keep a model alive: with service provider caching off, EF builds a
+    /// model per context.
     /// </summary>
-    internal ConcurrentDictionary<(IModel Model, Type Type), FastProjection.ProjectedTableInfo> ProjectedTableInfoCache { get; } = new();
+    internal ConditionalWeakTable<IModel, ConcurrentDictionary<Type, FastProjection.ProjectedTableInfo>> ProjectedTableInfoCache { get; } = new();
+
+    internal ConditionalWeakTable<IModel, object> ModelsWithoutDeleteActions { get; } = new();
 
     public HarmonyConfig()
     {

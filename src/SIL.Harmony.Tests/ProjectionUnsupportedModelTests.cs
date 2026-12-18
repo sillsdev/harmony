@@ -44,6 +44,28 @@ public class ProjectionUnsupportedModelTests
             .WithMessage("*ExtraShadow*");
     }
 
+    [Theory]
+    [InlineData(DeleteBehavior.Cascade)]
+    [InlineData(DeleteBehavior.SetNull)]
+    [InlineData(DeleteBehavior.Restrict)]
+    public async Task RejectsADeleteActionBetweenProjectedTypesWhenTheProjectIsOpened(DeleteBehavior deleteBehavior)
+    {
+        await using var services = new ServiceCollection()
+            .AddSingleton(new AntonymDeleteBehavior(deleteBehavior))
+            //a model per delete behavior, not one cached for the context type
+            .AddDbContext<AntonymDeleteBehaviorDbContext>(builder => builder.UseSqlite("Data Source=:memory:")
+                .EnableServiceProviderCaching(false))
+            .AddCrdtData<AntonymDeleteBehaviorDbContext>(CrdtSampleKernel.ConfigureSample)
+            .AddCrdtRemoteResources<MediaMetadata>()
+            .BuildServiceProvider();
+        await using var scope = services.CreateAsyncScope();
+
+        var open = () => scope.ServiceProvider.GetRequiredService<DataModel>().GetLocalState<string>("anything");
+
+        await open.Should().ThrowAsync<NotSupportedException>()
+            .WithMessage($"*Word.AntonymId -> Word deletes with {deleteBehavior}*");
+    }
+
     [Fact]
     public void RejectsNonSqliteProvider()
     {
@@ -79,6 +101,25 @@ public class ProjectionUnsupportedModelTests
             ]
         };
         return new ObjectSnapshot(word, commit, false);
+    }
+
+    private sealed record AntonymDeleteBehavior(DeleteBehavior Value);
+
+    private sealed class AntonymDeleteBehaviorDbContext(
+        DbContextOptions<AntonymDeleteBehaviorDbContext> options,
+        IOptions<HarmonyConfig> crdtConfig,
+        AntonymDeleteBehavior antonymDeleteBehavior) : DbContext(options), ICrdtDbContext
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.UseCrdt(crdtConfig.Value);
+            modelBuilder.Entity<Word>().HasOne(w => w.Antonym).WithMany().HasForeignKey(w => w.AntonymId)
+                .OnDelete(antonymDeleteBehavior.Value);
+        }
+
+        public DbSet<Commit> Commits => Set<Commit>();
+        public DbSet<ChangeEntity<IChange>> ChangeEntities => Set<ChangeEntity<IChange>>();
+        public DbSet<ObjectSnapshot> Snapshots => Set<ObjectSnapshot>();
     }
 
     private sealed class ShadowPropertyDbContext(

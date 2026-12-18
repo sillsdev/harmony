@@ -192,9 +192,30 @@ internal class FastProjection
 
     private ProjectedTableInfo GetTableInfo(ICrdtDbContext dbContext, Type clrType, ISqlGenerationHelper sqlHelper)
     {
-        return _crdtConfig.ProjectedTableInfoCache.GetOrAdd(
-            (dbContext.Model, clrType),
-            key => BuildTableInfo(dbContext, key.Type, sqlHelper));
+        return _crdtConfig.ProjectedTableInfoCache.GetValue(dbContext.Model, _ => new())
+            .GetOrAdd(clrType, type => BuildTableInfo(dbContext, type, sqlHelper));
+    }
+
+    /// <summary>
+    /// A foreign key between projected tables must be NO ACTION. Harmony removes references itself, while a database
+    /// action runs at the delete rather than the commit and changes rows behind its back: a cascade drops a row that
+    /// moves off its parent in the same batch that deletes the parent, SET NULL clears a reference Harmony still has,
+    /// and RESTRICT is never deferred.
+    /// </summary>
+    internal static void EnsureNoDeleteActions(IModel model, IEnumerable<Type> projectedTypes)
+    {
+        var projected = projectedTypes.ToHashSet();
+        var offending = projected.Select(model.FindEntityType).OfType<IEntityType>()
+            .SelectMany(e => e.GetForeignKeys())
+            .Where(fk => projected.Contains(fk.PrincipalEntityType.ClrType)
+                && fk.DeleteBehavior is DeleteBehavior.Cascade or DeleteBehavior.SetNull or DeleteBehavior.Restrict)
+            .Select(fk => $"{fk.DeclaringEntityType.ClrType.Name}.{string.Join(", ", fk.Properties.Select(p => p.Name))} -> {fk.PrincipalEntityType.ClrType.Name} deletes with {fk.DeleteBehavior}")
+            .ToList();
+        if (offending.Count == 0) return;
+        throw new NotSupportedException(
+            $"Foreign keys between projected types must use {nameof(DeleteBehavior)}.{nameof(DeleteBehavior.NoAction)}, but {string.Join("; ", offending)}. " +
+            $"Harmony removes references itself, through {nameof(IObjectBase.GetReferences)} and {nameof(IObjectBase.RemoveReference)}. " +
+            $"EF makes a required relationship cascade unless it's configured with OnDelete.");
     }
 
     private static ProjectedTableInfo BuildTableInfo(ICrdtDbContext dbContext, Type clrType, ISqlGenerationHelper sqlHelper)
